@@ -1,0 +1,16 @@
+{
+  "firestore": {
+    "rules": "regras.txt",
+    "indexes": "firestore.indexes.json"
+  },
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**",
+      "cloud-functions.js",
+      "README.md"
+    ]
+  }
+}

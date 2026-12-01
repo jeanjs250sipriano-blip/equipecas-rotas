@@ -1,0 +1,32 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ============================================================
+    // Coleção: oficinas_oficiais
+    // Catálogo compartilhado de oficinas (Equipe Peças – Rotas)
+    // ============================================================
+    //
+    // LEITURA: pública (qualquer cliente autenticado ou anônimo)
+    // ESCRITA: NEGADA no cliente. Somente via Cloud Functions
+    //          (Admin SDK / service account), que validam a senha
+    //          administrativa no servidor.
+    //
+    // Rotas, entregas, fotos e dados particulares NÃO devem
+    // existir nesta coleção.
+    // ============================================================
+
+    match /oficinas_oficiais/{oficinaId} {
+      // Qualquer pessoa pode ler o catálogo oficial
+      allow read: if true;
+
+      // Nenhuma escrita direta pelo navegador
+      allow create, update, delete: if false;
+    }
+
+    // Bloqueia qualquer outra coleção por padrão
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
