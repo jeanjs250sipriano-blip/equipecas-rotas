@@ -2481,13 +2481,22 @@ let _arquivoRestaurarDados = null;
 /** Callback após senha correta; null = abrir painel admin. */
 let _posSenhaAdminCb = null;
 
+/* ATENÇÃO: a senha tem UM único fluxo (AdminService). Antes existiam dois (este e o do AdminService):
+   o callback era guardado aqui, mas a confirmação lia o do AdminService (vazio) → a senha era aceita
+   e a ação (ex.: publicar) era descartada. Agora tudo delega ao AdminService. */
 function abrirModalSenha(callback){
+  if (window.AdminService && typeof AdminService.abrirModalSenha === 'function') {
+    return AdminService.abrirModalSenha(callback);
+  }
   _posSenhaAdminCb = (typeof callback === 'function') ? callback : null;
   document.getElementById('inputSenhaAdmin').value = '';
   document.getElementById('modalSenha').classList.remove('oculto');
   setTimeout(()=>{ document.getElementById('inputSenhaAdmin').focus(); }, 50);
 }
 function fecharModalSenha(){
+  if (window.AdminService && typeof AdminService.fecharModalSenha === 'function') {
+    return AdminService.fecharModalSenha();
+  }
   document.getElementById('modalSenha').classList.add('oculto');
   _posSenhaAdminCb = null;
 }

@@ -153,6 +153,30 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
     assert.strictEqual(A.ev('idLit(5)'), '5'); assert.strictEqual(A.ev('idLit("abc-DEF_123")'), "'abc-DEF_123'"); assert.strictEqual(A.ev('idLit("x\');alert(1);//")'), "'xalert1'");
   });
 
+  await t('A10 FLUXO REAL DA SENHA (sem substituir exigirSenhaAdmin): digitar senha + Entrar → publica com a senha digitada', async () => {
+    const st = new FakeStorage(); const U = 'uuid-oficial-0000000077';
+    st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local', endereco: 'R', cidade: 'C' }] }));
+    const B = criarAmbiente(st, { lista: [] }); await esperar();
+    let recebido = null;
+    B.ctx.FirebaseService.publicarOficinas = async (senha, ops) => { recebido = { senha, ops }; return { ok: true, adicionadas: 1, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0, detalheAdicionadas: [{ id: U, localId: 1, opId: ops[0].opId, versao: 1 }], detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [] }; };
+    B.ev('publicarSelecionadasNoFirebase()');                        // confirm() = true no ambiente de teste
+    assert.ok(!B.el('modalSenha').classList.contains('oculto'), 'cartão da senha foi aberto');
+    B.el('inputSenhaAdmin').value = '1234'; B.ev('validarSenhaAdmin()'); await esperar(80);
+    assert.ok(recebido, 'a publicação foi executada após a senha'); assert.strictEqual(recebido.senha, '1234'); assert.strictEqual(recebido.ops[0]._operacao, 'criar');
+    assert.strictEqual(B.ev('oficinas')[0].uuid, U);                   // oficina passou a ser oficial
+    assert.ok(B.el('modalSenha').classList.contains('oculto'));
+  });
+
+  await t('A11 senha vazia não executa nada e Cancelar descarta a ação', async () => {
+    const st = new FakeStorage();
+    st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'X', origem: 'local' }] }));
+    const B = criarAmbiente(st, { lista: [] }); await esperar(); let chamou = 0;
+    B.ctx.FirebaseService.publicarOficinas = async () => { chamou++; return {}; };
+    B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '   '; B.ev('validarSenhaAdmin()'); await esperar(30);
+    B.ev('fecharModalSenha()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(30);
+    assert.strictEqual(chamou, 0);
+  });
+
   finalizar();
   setTimeout(() => process.exit(process.exitCode || 0), 50);
 })();

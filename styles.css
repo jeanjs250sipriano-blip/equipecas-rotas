@@ -637,3 +637,11 @@ label.rotulo{ color:var(--texto-sec); font-weight:600; }
 @media (prefers-reduced-motion: reduce){ *{ animation:none !important; transition:none !important; } }
 .tabela-conflito th{ white-space:nowrap; font-size:10.5px; padding-right:4px; }
 .tabela-conflito td:first-child{ white-space:nowrap; }
+
+/* Empilhamento: modais abertos DE DENTRO de outros (ex.: senha sobre o Painel) precisam ficar por cima */
+#modalRestaurarOpcoes, #modalConflitos{ z-index:600; }
+#modalSenha, #modalSenhaModo{ z-index:700; }
+
+/* Campo de senha: mascarado por CSS (sem type=password → sem gerenciador/sugestão de senha) */
+.campo-senha{ -webkit-text-security:disc; text-security:disc; letter-spacing:.2em; font-size:20px; text-align:center; }
+.campo-senha::placeholder{ -webkit-text-security:none; letter-spacing:normal; font-size:16px; }

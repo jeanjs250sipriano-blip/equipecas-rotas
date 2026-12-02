@@ -388,7 +388,9 @@
   <div class="modal-caixa">
     <h2 style="display:flex;align-items:center;gap:8px;"><span class="icon" style="width:20px;height:20px;color:var(--primaria);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span> Acesso restrito</h2>
     <div class="legenda">Digite a senha de administrador para continuar.</div>
-    <input type="text" inputmode="numeric" id="inputSenhaAdmin" placeholder="Senha" autocomplete="off"
+    <input type="text" inputmode="numeric" id="inputSenhaAdmin" class="campo-senha" placeholder="Senha" name="pin-admin-equipecas"
+      autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done"
+      data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
       onkeydown="if(event.key==='Enter') validarSenhaAdmin();">
     <div class="linha-btns">
       <button class="btn primario" onclick="validarSenhaAdmin()">Entrar</button>
@@ -402,7 +404,9 @@
   <div class="modal-caixa">
     <h2 style="display:flex;align-items:center;gap:8px;"><span class="icon" style="width:20px;height:20px;color:var(--primaria);"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span> Alternar modo de interface</h2>
     <div class="legenda" id="legendaModalModoUI">Digite a senha para alternar entre Desktop e Mobile.</div>
-    <input type="password" inputmode="numeric" id="inputSenhaModoUI" placeholder="Senha" autocomplete="off"
+    <input type="text" inputmode="numeric" id="inputSenhaModoUI" class="campo-senha" placeholder="Senha" name="pin-modo-equipecas"
+      autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done"
+      data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
       onkeydown="if(event.key==='Enter') validarSenhaModoUI();">
     <div class="linha-btns">
       <button class="btn primario" onclick="validarSenhaModoUI()">Confirmar</button>
