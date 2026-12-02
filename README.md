@@ -27,10 +27,16 @@ Aplicativo web para consulta de oficinas, montagem e otimização de rotas de ex
 | `app.js` | Lógica principal (rotas, UI, Mapbox, etc.) |
 | `firebase-config.js` | Configuração pública do Firebase (**preencher**) |
 | `firebase-service.js` | Leitura Firestore + chamadas às Functions |
-| `local-storage.js` | Persistência local e pendências |
+| `core.js` | **Regras de negócio puras** (backup v2, restauração, remapeamento de IDs, exclusão local, sincronização, pendências/versão). Roda no navegador e no Node |
+| `local-storage.js` | Persistência local: estado, pendências, exclusões locais, auxiliares do backup |
 | `admin-service.js` | Fluxo de senha e publicação administrativa |
 | `regras.txt` | Regras do Firestore (copiar no console) |
-| `cloud-functions.js` | Código das Cloud Functions (deploy separado) |
+| `cloud-functions.js` | Entrada das Cloud Functions (deploy separado) — wrappers + senha + rate-limit |
+| `cloud-functions-core.js` | Lógica do backend com **transações Firestore** e controle de versão (deploy junto com `cloud-functions.js`) |
+| `functions-package.json` | Modelo de `functions/package.json` para o deploy |
+| `package.json` | Apenas scripts de teste do repositório (`npm test`) |
+| `test-helpers.js`, `testes-*.js`, `executar-testes.js` | Testes automatizados (Node ≥ 18, sem dependências) |
+| `RELATORIO_ETAPA3.md` | Relatório da terceira auditoria |
 | `firebase.json` | Config de referência do projeto Firebase |
 | `README.md` | Esta documentação |
 
@@ -66,8 +72,10 @@ O GitHub Pages exige arquivos na raiz; o CLI do Firebase espera uma pasta `funct
 ```bash
 mkdir equipecas-functions && cd equipecas-functions
 firebase login
-firebase init functions   # mesmo projectId, JavaScript, Node 18
-# Substitua functions/index.js pelo conteúdo de cloud-functions.js
+firebase init functions   # mesmo projectId, JavaScript, Node 20
+# Copie cloud-functions.js  -> functions/index.js
+# Copie cloud-functions-core.js -> functions/cloud-functions-core.js   (OBRIGATÓRIO: index.js o requer)
+# Copie functions-package.json -> functions/package.json (ou mantenha as dependências do init)
 ```
 
 Defina a senha administrativa (Secret Manager) **antes** do deploy:
@@ -150,9 +158,33 @@ Procedimento seguro:
   deletada,                // soft-delete local
   origem: 'oficial' | 'local' | 'pendente',
   oficialId,               // se pendente
+  versao,                  // inteiro do servidor (0 = legado); base do controle de concorrência
+  ocultaLocalmente,        // exclusão local persistente (somente este aparelho)
   atualizadoEm
 }
 ```
+
+### Estruturas locais (localStorage)
+
+| Chave | Conteúdo |
+|-------|----------|
+| `motorista_expedicao_dados_v1` | oficinas, rotas, contadores |
+| `equipecas_alteracoes_pendentes_v1` | `{ [uuid]: { opId, versaoBase, base, dados, editadoEm, marcadoEm } }` |
+| `equipecas_exclusoes_locais_v1` | `{ [uuid]: { uuid, nome, excluidoEm } }` — exclusão/ocultação **local** |
+
+### Backup local completo (formato v2)
+
+```text
+{ backupVersion: 2, tipo, createdAt, appVersion, resumo,
+  payload: { oficinas, rotas, proximoIdOficina, proximoIdRota,
+             pendentes, exclusoesLocais, usosMapbox, preferencias, desconhecidos } }
+```
+
+Lê também backups antigos (array puro e objeto sem `backupVersion`). Backups de versão futura são recusados sem alterar nada.
+
+### Concorrência nas edições oficiais
+
+Cada documento oficial tem `versao`. A pendência guarda `versaoBase`+`base`. O servidor, **dentro de transação**, compara `versaoBase` × versão atual: iguais → grava `versao+1`; diferentes (ou sem base) → rejeita e devolve os dados atuais para revisão. Exclusões oficiais gravam lápide em `_oficinas_excluidas` para impedir recriação por clientes antigos.
 
 Rotas permanecem apenas em `localStorage` (`motorista_expedicao_dados_v1`).
 
@@ -179,8 +211,18 @@ Após configurar Firebase e senha:
 6. Offline → rotas e dados locais continuam utilizáveis.
 7. Backup local e restauração com mesclagem.
 
+## Testes automatizados
+
+```bash
+npm test        # ou: node executar-testes.js
+```
+
+Executa `core.js`, `local-storage.js`, `firebase-service.js`, `cloud-functions-core.js` e o `app.js` reais (este em contexto `vm` com DOM e Firebase **falsos**). Teste contra o Firebase Emulator: `testes-emulador.js` (ver cabeçalho do arquivo).
+
 ## Limitações conhecidas
 
+- Os testes de concorrência usam um **mock** de Firestore; o teste do Emulator (`testes-emulador.js`) e testes no Firebase real dependem do proprietário.
+- Publicação processa uma transação por oficina (lote de 100 por chamada, ate 200 no servidor).
 - Deploy das Functions exige pasta `functions/` **fora** do repo do Pages (ou repo separado).
 - Fotos continuam só no dispositivo (Firebase Storage fica para etapa futura).
 - Rate-limit das Functions é por instância (adequado ao volume atual).

@@ -169,45 +169,7 @@ function zerarContagemMapbox(){
 
 /** Padroniza oficina legada/nova (evita undefined em listas e OSRM). */
 function normalizarOficina(o){
-  if(!o || typeof o !== 'object') return null;
-  const latRaw = o.lat != null && o.lat !== '' ? Number(o.lat) : (o.latitude != null && o.latitude !== '' ? Number(o.latitude) : null);
-  const lngRaw = (o.lng != null && o.lng !== '') ? Number(o.lng)
-               : ((o.lon != null && o.lon !== '') ? Number(o.lon)
-               : ((o.longitude != null && o.longitude !== '') ? Number(o.longitude) : null));
-  const nome = o.nome != null ? String(o.nome) : (o.name != null ? String(o.name) : '');
-  if(!nome.trim() && !o.id && !o.uuid) return null;
-
-  // UUID estável: campo uuid, ou id string longa, ou gera depois se oficial
-  let uuid = o.uuid || null;
-  if(!uuid && typeof o.id === 'string' && o.id.length >= 20) uuid = o.id;
-
-  const out = {
-    id: o.id != null ? o.id : null,
-    uuid: uuid,
-    oficialId: o.oficialId != null ? o.oficialId : (o.origem === 'pendente' ? uuid : null),
-    origem: o.origem || (o._oficial ? 'oficial' : null),
-    nome: nome,
-    endereco: o.endereco != null ? o.endereco : null,
-    cidade: o.cidade != null ? o.cidade : null,
-    estado: o.estado != null ? o.estado : null,
-    telefone: o.telefone != null ? o.telefone : null,
-    mapsLink: o.mapsLink != null ? o.mapsLink : (o.maps_link != null ? o.maps_link : ''),
-    lat: Number.isFinite(latRaw) ? latRaw : null,
-    lng: Number.isFinite(lngRaw) ? lngRaw : null,
-    verificada: !!o.verificada,
-    fotoDataUrl: o.fotoDataUrl || o.foto || null,
-    deletada: !!o.deletada,
-    atualizadoEm: o.atualizadoEm || o.atualizado_em || null,
-    criadoEm: o.criadoEm || o.criado_em || null
-  };
-
-  // Preserva campos desconhecidos de backups antigos (não sobrescreve os já mapeados)
-  Object.keys(o).forEach(function(k){
-    if(!(k in out) && k !== 'name' && k !== 'maps_link' && k !== 'latitude' && k !== 'longitude' && k !== 'lon' && k !== 'foto'){
-      out[k] = o[k];
-    }
-  });
-  return out;
+  return EquipecasCore.normalizarOficina(o); /* implementação única em core.js */
 }
 
 
@@ -291,66 +253,43 @@ function carregarEstado(){
 
 /** Tenta restaurar da nuvem (usado na abertura do app). */
 /** Aplica apenas oficinas da nuvem; preserva rotas deste dispositivo. */
+/* Estado em memória <-> objeto do core */
+function _estadoAtual(){ return { oficinas, rotas, proximoIdOficina, proximoIdRota }; }
+function _aplicarEstado(e){
+  oficinas = e.oficinas; rotas = e.rotas;
+  proximoIdOficina = e.proximoIdOficina; proximoIdRota = e.proximoIdRota;
+}
+function _auxLocal(){
+  return window.LocalStorageService ? LocalStorageService.lerAuxiliares() : { pendentes:{}, exclusoesLocais:{} };
+}
+
+/* Cópia do catálogo oficial exatamente como veio do servidor (sem overlay local) — usada na revisão de conflitos */
+let _catalogoNuvem = new Map();
+/* Durante restauração de backup a sincronização fica retida; só é liberada após salvar tudo. */
+let _syncBloqueada = false;
+let _catalogoAdiado = null;
+
+/**
+ * Aplica o catálogo oficial preservando: exclusões locais persistentes, pendências,
+ * oficinas locais, fotos locais e snapshots das rotas. Exclusões/pendências são lidas
+ * do armazenamento NO MOMENTO da aplicação, então uma resposta antiga do Firebase
+ * nunca desfaz uma ação local mais recente.
+ */
 function aplicarOficinasDaNuvem(dados){
   if(!dados || !Array.isArray(dados.oficinas)) return false;
-  const rotasLocais = rotas;
-  const proxRotaLocal = proximoIdRota;
-
-  // Separa oficinas que são puramente locais (não oficiais)
-  const locaisAtuais = (oficinas || []).filter(function(o){
-    return o && (o.origem === 'local' || (!o.origem && !o.uuid && o.origem !== 'oficial' && o.origem !== 'pendente'));
-  });
-
-  let listaOf = dados.oficinas.map(normalizarOficina).filter(Boolean);
-  listaOf.forEach(function(o){ o.origem = 'oficial'; });
-
-  // Aplica overlays de alterações pendentes
-  if (window.LocalStorageService) {
-    const pend = LocalStorageService.listarPendentes();
-    listaOf = listaOf.map(function(o){
-      const chave = String(o.uuid || o.id);
-      const p = pend[chave] || pend[String(o.id)];
-      if (!p) return o;
-      return Object.assign({}, o, {
-        nome: p.nome != null ? p.nome : o.nome,
-        endereco: p.endereco !== undefined ? p.endereco : o.endereco,
-        cidade: p.cidade !== undefined ? p.cidade : o.cidade,
-        estado: p.estado !== undefined ? p.estado : o.estado,
-        telefone: p.telefone !== undefined ? p.telefone : o.telefone,
-        mapsLink: p.mapsLink !== undefined ? p.mapsLink : o.mapsLink,
-        lat: p.lat !== undefined ? p.lat : o.lat,
-        lng: p.lng !== undefined ? p.lng : o.lng,
-        verificada: p.verificada !== undefined ? p.verificada : o.verificada,
-        fotoDataUrl: p.fotoDataUrl !== undefined ? p.fotoDataUrl : o.fotoDataUrl,
-        origem: 'pendente',
-        oficialId: o.uuid || o.id
-      });
-    });
+  if(_syncBloqueada){ _catalogoAdiado = dados.oficinas; return false; }
+  const aux = _auxLocal();
+  const r = EquipecasCore.aplicarCatalogoOficial(_estadoAtual(), dados.oficinas,
+    { pendentes: aux.pendentes, exclusoesLocais: aux.exclusoesLocais });
+  _catalogoNuvem = new Map(dados.oficinas.map(function(o){ return [String(o.uuid || o.id), o]; }));
+  _aplicarEstado(r.estado);
+  if(window.LocalStorageService && JSON.stringify(r.exclusoesLocais) !== JSON.stringify(aux.exclusoesLocais)){
+    LocalStorageService.salvarExclusoes(r.exclusoesLocais);
   }
-
-  // Reanexa oficinas locais que não colidem com oficiais
-  const idsOficiais = new Set(listaOf.map(function(o){ return String(o.uuid || o.id); }));
-  locaisAtuais.forEach(function(lo){
-    const k = String(lo.uuid || lo.id);
-    if (!idsOficiais.has(k)) {
-      lo.origem = 'local';
-      listaOf.push(lo);
-    }
-  });
-
-  const chave = function(o){
-    return JSON.stringify({id:o.id,uuid:o.uuid,nome:o.nome,deletada:!!o.deletada,verificada:!!o.verificada,lat:o.lat,lng:o.lng,endereco:o.endereco,cidade:o.cidade,origem:o.origem});
-  };
-  const antes = oficinas.map(chave).join('|');
-  const depois = listaOf.map(chave).join('|');
-  oficinas = listaOf;
-  const maiorIdOficina = oficinas.reduce(function(m,o){ return Math.max(m, typeof o.id === 'number' ? o.id : 0); }, 0);
-  proximoIdOficina = Number.isFinite(dados.proximoIdOficina)
-    ? Math.max(+dados.proximoIdOficina, maiorIdOficina + 1)
-    : Math.max(proximoIdOficina, maiorIdOficina + 1);
-  rotas = Array.isArray(rotasLocais) ? rotasLocais : [];
-  proximoIdRota = proxRotaLocal;
-  return antes !== depois;
+  if(r.removidasOficialmente && r.removidasOficialmente.length){
+    console.log('Oficinas excluídas oficialmente (snapshots preservados nas rotas):', r.removidasOficialmente);
+  }
+  return r.mudou;
 }
 
 function restaurarDaNuvem(){
@@ -365,12 +304,7 @@ function restaurarDaNuvem(){
       if (!Array.isArray(lista)) return false;
       const mudou = aplicarOficinasDaNuvem({ oficinas: lista });
       if (mudou) {
-        try {
-          localStorage.setItem(CHAVE_STORAGE, JSON.stringify({
-            proximoIdOficina, proximoIdRota, oficinas, rotas,
-            salvo_em: new Date().toISOString()
-          }));
-        } catch(e) {}
+        salvarEstado();
         console.log('Oficinas atualizadas pelo Firebase (rotas locais preservadas).');
       }
       return mudou;
@@ -835,6 +769,8 @@ function removerAcentos(s){
 function normalizarBusca(s){
   return removerAcentos(s).toLowerCase().trim();
 }
+/** Literal JS seguro para IDs em onclick inline (número ou string UUID). */
+function idLit(id){ return typeof id === 'number' ? String(id) : "'" + String(id).replace(/[^\w.:-]/g,'') + "'"; }
 function escapeAttr(s){ return escapeHtml(s).replace(/'/g, '&#39;'); }
 
 function isMobileDevice(){
@@ -1437,15 +1373,15 @@ function renderListaSelecionadas(){
     // Fotos + Mapa por oficina (não alteram a seleção da rota)
     linha.innerHTML = `<span class="txt">${escapeHtml(of.nome)}${of.cidade? ' — '+escapeHtml(of.cidade):''}</span>
       <div class="acoes-rota">
-        <button type="button" class="chip-acao" title="Fotos" onclick="event.stopPropagation(); verFotoNaRota(${of.id})">
+        <button type="button" class="chip-acao" title="Fotos" onclick="event.stopPropagation(); verFotoNaRota(${idLit(of.id)})">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
           Fotos
         </button>
-        <button type="button" class="chip-acao" title="Abrir no mapa" onclick="event.stopPropagation(); abrirMapaOficina(${of.id})">
+        <button type="button" class="chip-acao" title="Abrir no mapa" onclick="event.stopPropagation(); abrirMapaOficina(${idLit(of.id)})">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/><circle cx="12" cy="10" r="3"/></svg>
           Mapa
         </button>
-        <button class="chip-remover" title="Remover desta rota" onclick="event.stopPropagation(); removerDaRota(${of.id}, '${escapeAttr(of.nome)}')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+        <button class="chip-remover" title="Remover desta rota" onclick="event.stopPropagation(); removerDaRota(${idLit(of.id)}, '${escapeAttr(of.nome)}')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>`;
     box.appendChild(linha);
   });
@@ -1518,7 +1454,7 @@ function renderListaTodasRota(){
     const marcado = rota.oficinaIds.includes(of.id);
     const linha = document.createElement('div');
     linha.className='item-lista';
-    linha.innerHTML = `<input type="checkbox" ${marcado?'checked':''} onclick="event.stopPropagation(); alternarSelecao(${of.id})">
+    linha.innerHTML = `<input type="checkbox" ${marcado?'checked':''} onclick="event.stopPropagation(); alternarSelecao(${idLit(of.id)})">
       <span class="txt">${escapeHtml(of.nome)}${of.cidade? '  ·  '+escapeHtml(of.cidade):''}</span>
       ${of.fotoDataUrl? '<span class="badge foto">Foto</span>':''}
       ${of.verificada? '<span class="badge verificada">✓</span>':''}`;
@@ -1852,7 +1788,7 @@ function renderListaOficinas(reordenar){
     const temFoto = !!of.fotoDataUrl;
     const temLocal = !!(coordsValidas(of.lat, of.lng) || (of.mapsLink && String(of.mapsLink).trim()) || of.endereco || of.cidade);
     card.innerHTML = `
-      <div class="cabecalho" onclick="alternarExpandirOficina(${of.id})">
+      <div class="cabecalho" onclick="alternarExpandirOficina(${idLit(of.id)})">
         <div class="info">
           <div class="nome">${escapeHtml(of.nome)}
             ${of.verificada? '<span class="badge verificada">✓</span>':''}
@@ -1863,11 +1799,11 @@ function renderListaOficinas(reordenar){
         </div>
         <div class="acoes-icones">
           <button type="button" class="btn-mapa-rapida${temLocal?' tem-local':''}" title="Abrir no Google Maps"
-            onclick="event.stopPropagation(); abrirMapaOficina(${of.id})">
+            onclick="event.stopPropagation(); abrirMapaOficina(${idLit(of.id)})">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
           </button>
           <button type="button" class="btn-foto-rapida${temFoto?' tem-foto':''}" title="${temFoto?'Ver / gerenciar foto':'Adicionar foto'}"
-            onclick="event.stopPropagation(); acaoFotoRapida(${of.id})">
+            onclick="event.stopPropagation(); acaoFotoRapida(${idLit(of.id)})">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
           </button>
         </div>
@@ -1875,15 +1811,15 @@ function renderListaOficinas(reordenar){
       </div>
       <div class="detalhes">
         <div class="acoes">
-          <button class="btn pequeno" onclick="event.stopPropagation(); editarOficina(${of.id})"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg> Editar</button>
-          <button class="btn perigo pequeno" onclick="event.stopPropagation(); excluirOficinaDireto(${of.id}, '${escapeAttr(of.nome)}')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg> Excluir</button>
+          <button class="btn pequeno" onclick="event.stopPropagation(); editarOficina(${idLit(of.id)})"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg> Editar</button>
+          <button class="btn perigo pequeno" onclick="event.stopPropagation(); excluirOficinaDireto(${idLit(of.id)}, '${escapeAttr(of.nome)}')"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg> Excluir</button>
         </div>
         ${temFoto ? `<div class="acoes-extra">
-          <button class="btn pequeno" onclick="event.stopPropagation(); abrirFotoOficina(${of.id})">Ver foto</button>
-          <button class="btn pequeno" onclick="event.stopPropagation(); abrirModalFotoRapida(${of.id}, true)">Trocar foto</button>
-          <button class="btn perigo pequeno" onclick="event.stopPropagation(); excluirFotoOficina(${of.id})">Excluir foto</button>
+          <button class="btn pequeno" onclick="event.stopPropagation(); abrirFotoOficina(${idLit(of.id)})">Ver foto</button>
+          <button class="btn pequeno" onclick="event.stopPropagation(); abrirModalFotoRapida(${idLit(of.id)}, true)">Trocar foto</button>
+          <button class="btn perigo pequeno" onclick="event.stopPropagation(); excluirFotoOficina(${idLit(of.id)})">Excluir foto</button>
         </div>` : `<div class="acoes-extra">
-          <button class="btn pequeno" onclick="event.stopPropagation(); abrirModalFotoRapida(${of.id}, false)">Adicionar foto</button>
+          <button class="btn pequeno" onclick="event.stopPropagation(); abrirModalFotoRapida(${idLit(of.id)}, false)">Adicionar foto</button>
         </div>`}
       </div>`;
     box.appendChild(card);
@@ -1909,37 +1845,13 @@ function editarOficina(id){
  */
 function preservarSnapshotNasRotas(of){
   if(!of) return;
-  const snap = {
-    id: of.id,
-    uuid: of.uuid || null,
-    nome: of.nome || '',
-    endereco: of.endereco || null,
-    cidade: of.cidade || null,
-    estado: of.estado || null,
-    telefone: of.telefone || null,
-    mapsLink: of.mapsLink || '',
-    lat: of.lat != null ? of.lat : null,
-    lng: of.lng != null ? of.lng : null,
-    _snapshotOficina: true,
-    _snapshotEm: new Date().toISOString()
-  };
-  (rotas || []).forEach(function(r){
-    if(!r) return;
-    const ids = r.oficinaIds || [];
-    const usa = ids.some(function(oid){ return oid === of.id || oid === of.uuid; });
-    if(!usa) return;
-    if(!Array.isArray(r.paradasSnapshot)) r.paradasSnapshot = [];
-    // atualiza ou adiciona snapshot por id
-    const idx = r.paradasSnapshot.findIndex(function(s){ return s && (s.id === of.id || (of.uuid && s.uuid === of.uuid)); });
-    if(idx >= 0) r.paradasSnapshot[idx] = snap;
-    else r.paradasSnapshot.push(snap);
-  });
+  rotas = EquipecasCore.preservarSnapshotNasRotas(rotas, of);
 }
 
 function excluirOficinaDireto(id, nome){
   const of = oficinas.find(function(o){ return o.id === id || o.uuid === id; });
   if(!of) return;
-  const isOficial = of.origem === 'oficial' || of.origem === 'pendente' || !!of.uuid;
+  const isOficial = !!of.uuid;
 
   if(isOficial){
     const escolha = confirm(
@@ -1948,10 +1860,13 @@ function excluirOficinaDireto(id, nome){
       'Cancelar = abrir exclusão OFICIAL definitiva (exige senha administrativa)'
     );
     if(escolha){
-      // exclusão local
-      preservarSnapshotNasRotas(of);
-      of.deletada = true;
-      // NÃO remove de rota.oficinaIds — snapshot garante dados históricos
+      /* Exclusão LOCAL persistente: gravada por UUID e reaplicada em toda sincronização.
+         Não envia nada ao Firebase. */
+      const aux = _auxLocal();
+      const r = EquipecasCore.excluirLocalmente(_estadoAtual(), aux.exclusoesLocais, of.uuid);
+      if(!r.ok){ mostrarToast('Não foi possível ocultar a oficina.','erro'); return; }
+      LocalStorageService.salvarExclusoes(r.exclusoesLocais);
+      _aplicarEstado(r.estado);
       salvarEstado();
       recalcularOrdemPorDistancia();
       renderListaOficinas(false);
@@ -1959,20 +1874,19 @@ function excluirOficinaDireto(id, nome){
       mostrarToast('Oficina ocultada neste aparelho. Rotas antigas preservadas.','sucesso');
       return;
     }
-    // exclusão oficial
     if(typeof excluirOficinaOficialmente === 'function'){
-      excluirOficinaOficialmente(of.uuid || of.oficialId || of.id);
+      excluirOficinaOficialmente(of.uuid);
     } else {
       alert('Função de exclusão oficial indisponível.');
     }
     return;
   }
 
-  // Oficina local
+  // Oficina local → lixeira
   if(!confirm('Mover "' + (nome || of.nome || '') + '" para a lixeira?\n\nRotas que usam esta oficina manterão os dados da parada.')) return;
-  preservarSnapshotNasRotas(of);
-  of.deletada = true;
-  // NÃO remove referências de rotas
+  const r = EquipecasCore.excluirLocalmente(_estadoAtual(), {}, of.id);
+  if(!r.ok) return;
+  _aplicarEstado(r.estado);
   salvarEstado();
   recalcularOrdemPorDistancia();
   renderListaOficinas(false);
@@ -2421,25 +2335,15 @@ function salvarOficina(){
     ? oficinas.find(function(o){ return o.id === oficinaFormAtualId; })
     : null;
 
-  if (existente && (existente.origem === 'oficial' || existente.origem === 'pendente' || existente.uuid)) {
-    // Edição de oficina oficial → vira alteração pendente local
+  if (existente && existente.uuid) {
+    // Edição de oficina oficial → alteração pendente LOCAL com versão-base (controle de concorrência).
+    // registrarPendente usa a oficina ANTES da edição para gravar versaoBase/base (1ª edição);
+    // edições seguintes preservam a versão-base original.
+    const mapaPend = EquipecasCore.registrarPendente(LocalStorageService.carregarPendentes(), existente, dados);
+    LocalStorageService.salvarPendentes(mapaPend);
     Object.assign(existente, dados);
     existente.origem = 'pendente';
-    existente.oficialId = existente.uuid || existente.oficialId || existente.id;
-    if (window.LocalStorageService) {
-      LocalStorageService.marcarPendente(existente.oficialId, {
-        nome: existente.nome,
-        endereco: existente.endereco,
-        cidade: existente.cidade,
-        estado: existente.estado,
-        telefone: existente.telefone,
-        mapsLink: existente.mapsLink,
-        lat: existente.lat,
-        lng: existente.lng,
-        verificada: existente.verificada,
-        fotoDataUrl: existente.fotoDataUrl
-      });
-    }
+    existente.oficialId = existente.uuid;
     fotoFormPendente = null;
     document.getElementById('ofFeedback').textContent = 'Alteração salva localmente (pendente de publicação).';
     salvarEstado();
@@ -2630,64 +2534,16 @@ function acionarSelecaoArquivoBackup(){
  * Preserva IDs, fotos, rotas e metadados sempre que possível.
  */
 function interpretarBackupCompleto(json){
-  if(!json || typeof json !== 'object') return null;
-  let listaOf = [];
-  let listaRotas = [];
-  let proxOf = null;
-  let proxRt = null;
-  let pendentes = null;
-
-  if(Array.isArray(json)){
-    listaOf = json;
-  } else {
-    if(Array.isArray(json.oficinas)) listaOf = json.oficinas;
-    if(Array.isArray(json.rotas)) listaRotas = json.rotas;
-    if(Number.isFinite(json.proximoIdOficina)) proxOf = +json.proximoIdOficina;
-    if(Number.isFinite(json.proximoIdRota)) proxRt = +json.proximoIdRota;
-    if(json.pendentes && typeof json.pendentes === 'object') pendentes = json.pendentes;
-  }
-
-  const oficinasNorm = listaOf.map(function(o){
-    const n = normalizarOficina(o);
-    if(!n) return null;
-    // Backup local: se não tem origem, trata como local (não publica automaticamente)
-    if(!n.origem) n.origem = n.uuid ? 'oficial' : 'local';
-    return n;
-  }).filter(Boolean);
-
-  // Normaliza rotas preservando oficinaIds, enderecosExtras, paradasSnapshot
-  const rotasNorm = listaRotas.map(function(r){
-    if(!r || typeof r !== 'object') return null;
-    return {
-      id: r.id,
-      nome: r.nome || ('Rota ' + r.id),
-      oficinaIds: Array.isArray(r.oficinaIds) ? r.oficinaIds.slice() : [],
-      enderecosExtras: Array.isArray(r.enderecosExtras) ? r.enderecosExtras.slice() : [],
-      paradasSnapshot: Array.isArray(r.paradasSnapshot) ? r.paradasSnapshot.slice() : [],
-      otimizada: !!r.otimizada,
-      distancia: r.distancia != null ? r.distancia : null,
-      mapsUrl: r.mapsUrl || null,
-      algoritmo: r.algoritmo || null
-    };
-  }).filter(Boolean);
-
-  return {
-    oficinas: oficinasNorm,
-    rotas: rotasNorm,
-    proximoIdOficina: proxOf,
-    proximoIdRota: proxRt,
-    pendentes: pendentes,
-    meta: {
-      salvo_em: json.salvo_em || json.gerado_em || null,
-      tipo: json.tipo || (listaRotas.length ? 'local_completo' : 'oficinas')
-    }
-  };
+  const r = EquipecasCore.interpretarBackup(json);
+  if(!r.ok) return { erro: r.erros };
+  const p = r.pack;
+  return Object.assign({}, p, { meta: r.formato, avisos: r.avisos });
 }
 
 /** Compat: retorna só oficinas (legado). Preferir interpretarBackupCompleto. */
 function normalizarOficinasBackup(json){
   const pack = interpretarBackupCompleto(json);
-  return pack ? pack.oficinas : [];
+  return pack && !pack.erro ? pack.oficinas : [];
 }
 
 function aoSelecionarArquivoBackup(ev){
@@ -2700,6 +2556,13 @@ function aoSelecionarArquivoBackup(ev){
     try{
       const json = JSON.parse(leitor.result);
       const pack = interpretarBackupCompleto(json);
+      if(pack && pack.erro){
+        const e = pack.erro[0] || {};
+        alert(e.tipo === 'versao_futura'
+          ? 'Este backup foi gerado por uma versão mais nova do aplicativo (formato v' + e.versao + '). Atualize o aplicativo antes de restaurar.'
+          : 'Arquivo de backup inválido (' + (e.tipo || 'desconhecido') + ').');
+        return;
+      }
       if(!pack || (!pack.oficinas.length && !pack.rotas.length)){
         alert('Nenhuma oficina ou rota válida foi encontrada no arquivo selecionado.');
         return;
@@ -2709,7 +2572,9 @@ function aoSelecionarArquivoBackup(ev){
       const partes = [];
       partes.push(pack.oficinas.length + ' oficina(s)');
       if(pack.rotas.length) partes.push(pack.rotas.length + ' rota(s)');
-      if(pack.pendentes) partes.push('alterações pendentes');
+      if(pack.pendentes) partes.push(Object.keys(pack.pendentes).length + ' alteração(ões) pendente(s)');
+      if(pack.exclusoesLocais && Object.keys(pack.exclusoesLocais).length) partes.push(Object.keys(pack.exclusoesLocais).length + ' exclusão(ões) local(is)');
+      if(pack.avisos && pack.avisos.length) console.warn('Avisos do backup:', pack.avisos);
       document.getElementById('labelQtdArquivoRestaurar').textContent =
         partes.join(', ') + ' encontradas no arquivo. A importação NÃO publica no Firebase.';
       document.getElementById('modalRestaurarOpcoes').classList.remove('oculto');
@@ -2730,9 +2595,9 @@ function fecharModalRestaurarOpcoes(){
 }
 
 function _packDoBackup(){
-  // Compat: se ainda for array puro (legado), embrulha
   if(Array.isArray(_arquivoRestaurarDados)){
-    return { oficinas: _arquivoRestaurarDados, rotas: [], proximoIdOficina: null, proximoIdRota: null, pendentes: null };
+    const r = EquipecasCore.interpretarBackup(_arquivoRestaurarDados);
+    return r.pack;
   }
   return _arquivoRestaurarDados;
 }
@@ -2741,114 +2606,64 @@ function restaurarSubstituirTudo(){
   if(!_arquivoRestaurarDados) return;
   const pack = _packDoBackup();
   const msg =
-    'ATENÇÃO: isso SUBSTITUI oficinas e rotas locais pelas do arquivo.\n\n' +
+    'ATENÇÃO: isso SUBSTITUI oficinas' + (pack.temRotas ? ' e rotas' : '') + ' locais pelas do arquivo.\n\n' +
     'Oficinas atuais: ' + (oficinas||[]).length + ' → arquivo: ' + pack.oficinas.length + '\n' +
-    'Rotas atuais: ' + (rotas||[]).length + ' → arquivo: ' + pack.rotas.length + '\n\n' +
-    'Alterações pendentes locais podem ser perdidas.\n' +
+    'Rotas atuais: ' + (rotas||[]).length + ' → arquivo: ' + (pack.temRotas ? pack.rotas.length : '(mantidas e re-ancoradas)') + '\n' +
+    (pack.pendentes ? 'Alterações pendentes: substituídas pelas do arquivo.\n' : 'Alterações pendentes atuais: mantidas.\n') +
     'Nada será publicado automaticamente no Firebase.\n\nContinuar?';
   if(!confirm(msg)) return;
-
-  // Preserva IDs do backup; não renumerar
-  oficinas = pack.oficinas.map(function(o){ return Object.assign({}, o); });
-  if(pack.rotas && pack.rotas.length){
-    rotas = pack.rotas.map(function(r){ return Object.assign({}, r); });
-  } else {
-    // Arquivo só de oficinas: mantém rotas atuais, mas preserva snapshots
-    (rotas||[]).forEach(function(r){
-      (r.oficinaIds||[]).forEach(function(oid){
-        const of = oficinas.find(function(o){ return o.id===oid || o.uuid===oid; });
-        if(of) preservarSnapshotNasRotas(of);
-      });
-    });
-  }
-  const maxOf = oficinas.reduce(function(m,o){ return Math.max(m, typeof o.id==='number' ? o.id : 0); }, 0);
-  const maxRt = rotas.reduce(function(m,r){ return Math.max(m, typeof r.id==='number' ? r.id : 0); }, 0);
-  if(Number.isFinite(pack.proximoIdOficina)) proximoIdOficina = Math.max(pack.proximoIdOficina, maxOf+1);
-  else proximoIdOficina = Math.max(proximoIdOficina, maxOf+1);
-  if(Number.isFinite(pack.proximoIdRota)) proximoIdRota = Math.max(pack.proximoIdRota, maxRt+1);
-  else proximoIdRota = Math.max(proximoIdRota, maxRt+1);
-
-  if(pack.pendentes && window.LocalStorageService){
-    LocalStorageService.salvarPendentes(pack.pendentes);
-  }
-  finalizarRestauracao('Backup restaurado: ' + oficinas.length + ' oficina(s), ' + rotas.length + ' rota(s). Sem publicação automática.');
+  aplicarRestauracao(EquipecasCore.restaurarSubstituir(_estadoAtual(), _auxLocal(), pack), 'Backup restaurado');
 }
 
 function restaurarMesclarNovos(){
   if(!_arquivoRestaurarDados) return;
   const pack = _packDoBackup();
-  const chaveOficina = function(o){
-    if(o.uuid) return 'uuid:' + o.uuid;
-    return (o.nome||'').trim().toLowerCase() + '|' + (o.endereco||'').trim().toLowerCase() + '|' + (o.cidade||'').trim().toLowerCase();
-  };
-  const existentes = new Map();
-  oficinas.forEach(function(o){ existentes.set(chaveOficina(o), o); });
+  aplicarRestauracao(EquipecasCore.restaurarMesclar(_estadoAtual(), _auxLocal(), pack), 'Backup mesclado');
+}
 
-  let adicionadas = 0;
-  let duplicatas = 0;
-  const conflitos = [];
-
-  pack.oficinas.forEach(function(o){
-    const chave = chaveOficina(o);
-    if(existentes.has(chave)){
-      duplicatas++;
-      conflitos.push({ candidato: o, existente: existentes.get(chave) });
-      return;
-    }
-    // Preserva id do backup se não colidir com id local numérico
-    let novo = Object.assign({}, o);
-    if(novo.id != null && typeof novo.id === 'number'){
-      const colide = oficinas.some(function(ex){ return ex.id === novo.id; });
-      if(colide){
-        // Colisão de ID numérico entre dispositivos: gera novo id local, preserva uuid se houver
-        novo.id = proximoIdOficina++;
-      } else {
-        proximoIdOficina = Math.max(proximoIdOficina, novo.id + 1);
-      }
-    } else if(novo.id == null){
-      novo.id = proximoIdOficina++;
-    }
-    if(!novo.origem) novo.origem = 'local';
-    oficinas.push(novo);
-    existentes.set(chaveOficina(novo), novo);
-    adicionadas++;
-  });
-
-  // Mescla rotas por id sem apagar as atuais
-  let rotasAdd = 0;
-  if(pack.rotas && pack.rotas.length){
-    const idsRotas = new Set(rotas.map(function(r){ return r.id; }));
-    pack.rotas.forEach(function(r){
-      if(idsRotas.has(r.id)){
-        // mantém a local; não sobrescreve
-        return;
-      }
-      let nr = Object.assign({}, r);
-      if(nr.id == null || idsRotas.has(nr.id)){
-        nr.id = proximoIdRota++;
-      } else {
-        proximoIdRota = Math.max(proximoIdRota, nr.id + 1);
-      }
-      rotas.push(nr);
-      idsRotas.add(nr.id);
-      rotasAdd++;
-    });
+/**
+ * Aplica o resultado de uma restauração. Ordem obrigatória:
+ * validar integridade → (sync retida) → atualizar memória → salvar estado + pendentes + exclusões
+ * → somente então liberar a sincronização. NUNCA publica nada.
+ */
+function aplicarRestauracao(r, titulo){
+  if(!r.ok){
+    console.error('Restauração abortada: integridade inválida', r.erros);
+    alert('Restauração CANCELADA: o arquivo geraria referências inconsistentes nas rotas.\n\nNenhum dado foi alterado.\nDetalhes no console (' + r.erros.length + ' erro(s)).');
+    return;
   }
-
-  let msg = adicionadas + ' oficina(s) adicionada(s)';
-  if(duplicatas) msg += ', ' + duplicatas + ' possível(is) duplicata(s) ignorada(s)';
-  if(rotasAdd) msg += ', ' + rotasAdd + ' rota(s) adicionada(s)';
+  _syncBloqueada = true;
+  try{
+    _aplicarEstado(r.estado);
+    LocalStorageService.gravarAuxiliares({ pendentes: r.pendentes, exclusoesLocais: r.exclusoesLocais, usosMapbox: null });
+    salvarEstado();
+  } finally {
+    _syncBloqueada = false;
+  }
+  const rel = r.relatorio || {};
+  let msg = titulo + ': ' + oficinas.length + ' oficina(s), ' + rotas.length + ' rota(s)';
+  if(rel.modo === 'mesclar'){
+    msg = titulo + ': ' + (rel.adicionadas||0) + ' oficina(s) adicionada(s)';
+    if(rel.mapaIds && rel.mapaIds.length) msg += ', ' + rel.mapaIds.length + ' ID(s) remapeado(s)';
+    if(rel.rotasAdicionadas) msg += ', ' + rel.rotasAdicionadas + ' rota(s) adicionada(s)';
+    if(rel.rotasDuplicadas) msg += ', ' + rel.rotasDuplicadas + ' rota(s) já existente(s)';
+  }
+  const rev = (rel.pendencias||[]).length + (rel.ambiguidades||[]).length + (rel.pendentesEmConflito||[]).length;
+  if(rev){
+    console.warn('Itens para revisão após restauração:', { pendencias: rel.pendencias, ambiguidades: rel.ambiguidades, pendentesEmConflito: rel.pendentesEmConflito });
+    msg += '. ⚠ ' + rev + ' item(ns) exigem revisão (ver console).';
+    alert('Restauração concluída, mas ' + rev + ' referência(s) ambígua(s)/não resolvida(s) NÃO foram decididas automaticamente.\n' +
+      'Paradas afetadas aparecem como "Parada não identificada" nas rotas importadas.');
+  }
   msg += '. Nada publicado no Firebase.';
-  if(conflitos.length){
-    console.log('Duplicatas na importação (não aplicadas):', conflitos);
-  }
   finalizarRestauracao(msg);
+  // Só agora a sincronização pode agir; pendências restauradas permanecem pendentes.
+  if(_catalogoAdiado){ const l = _catalogoAdiado; _catalogoAdiado = null; if(aplicarOficinasDaNuvem({oficinas:l})){ salvarEstado(); recalcularOrdemPorDistancia(); rerenderizarAposSincronizarNuvem(); } }
+  else restaurarDaNuvem().then(function(m){ if(m){ recalcularOrdemPorDistancia(); rerenderizarAposSincronizarNuvem(); } });
 }
 
 function finalizarRestauracao(mensagem){
   fecharModalRestaurarOpcoes();
-  salvarEstado();
-  // NÃO publica automaticamente no Firebase
   recalcularOrdemPorDistancia();
   atualizarLauncher();
   const pg = document.querySelector('.pagina.ativa');
@@ -2900,11 +2715,9 @@ function testarConexaoNuvem(){
 
 function gerarPublicarBackupOficial(){
   /* Gera download local completo + opcionalmente backup oficial via Cloud Function. */
-  const payload = {
-    proximoIdOficina, proximoIdRota,
-    oficinas, rotas,
-    salvo_em: new Date().toISOString()
-  };
+  /* Backup LOCAL COMPLETO e versionado: oficinas, fotos, rotas, snapshots, contadores,
+     alterações pendentes (com versão-base), exclusões locais e metadados. */
+  const payload = EquipecasCore.criarBackupCompleto(_estadoAtual(), _auxLocal());
 
   // Download local sempre
   try{
@@ -2912,7 +2725,7 @@ function gerarPublicarBackupOficial(){
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'backup_oficinas.json';
+    a.download = 'backup_equipecas_completo_' + new Date().toISOString().slice(0,10) + '.json';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -2986,7 +2799,7 @@ function renderListaLixeira(){
     linha.innerHTML = `
       <input type="checkbox" class="chk-lixeira" data-id="${of.id}">
       <span class="txt">${escapeHtml(of.nome)}${of.cidade? ' — '+escapeHtml(of.cidade):''}</span>
-      <button class="btn pequeno" style="flex-shrink:0; width:auto;" onclick="restaurarOficina(${of.id})"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg> Restaurar</button>`;
+      <button class="btn pequeno" style="flex-shrink:0; width:auto;" onclick="restaurarOficina(${idLit(of.id)})"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg> Restaurar</button>`;
     box.appendChild(linha);
   });
 }
@@ -2997,40 +2810,42 @@ function alternarSelecionarTodasLixeira(checkbox){
 
 function restaurarOficina(id){
   exigirSenhaAdmin(function(){
-    const of = oficinas.find(o=>o.id===id);
-    if(!of) return;
-    of.deletada = false;
-    salvarEstado();
-    publicarOficinasNaNuvem(true);
-    recalcularOrdemPorDistancia();
-    renderListaLixeira();
-    renderListaOficinas(false);
-    atualizarLauncher();
-    mostrarToast('Oficina restaurada e publicada.','sucesso');
+    _restaurarLocal([id]);
+    mostrarToast('Oficina restaurada neste aparelho.','sucesso');
   });
+}
+
+/** Restaura oficinas da lixeira/ocultas (remove também a exclusão local persistente). Nada é publicado. */
+function _restaurarLocal(ids){
+  let est = _estadoAtual(); let ex = _auxLocal().exclusoesLocais;
+  ids.forEach(function(id){
+    const r = EquipecasCore.restaurarLocalmente(est, ex, id);
+    if(r.ok){ est = r.estado; ex = r.exclusoesLocais; }
+  });
+  _aplicarEstado(est);
+  LocalStorageService.salvarExclusoes(ex);
+  salvarEstado();
+  recalcularOrdemPorDistancia();
+  renderListaLixeira();
+  renderListaOficinas(false);
+  atualizarLauncher();
 }
 
 function restaurarSelecionadasLixeira(){
   const marcadas = document.getElementById('checkSelecionarTodasLixeira').checked
     ? oficinas.filter(o=>o.deletada).map(o=>o.id)
-    : Array.from(document.querySelectorAll('.chk-lixeira:checked')).map(c=>+c.dataset.id);
+    : Array.from(document.querySelectorAll('.chk-lixeira:checked')).map(function(c){
+        const of = oficinas.find(function(o){ return String(o.id) === c.dataset.id; });
+        return of ? of.id : null;
+      }).filter(function(x){ return x !== null; });
 
   if(marcadas.length===0){
     mostrarToast('Selecione ao menos uma oficina para restaurar.','erro');
     return;
   }
   exigirSenhaAdmin(function(){
-    marcadas.forEach(id=>{
-      const of = oficinas.find(o=>o.id===id);
-      if(of) of.deletada = false;
-    });
-    salvarEstado();
-    publicarOficinasNaNuvem(true);
-    recalcularOrdemPorDistancia();
-    renderListaLixeira();
-    renderListaOficinas(false);
-    atualizarLauncher();
-    mostrarToast(marcadas.length + ' oficina(s) restaurada(s) e publicadas.','sucesso');
+    _restaurarLocal(marcadas);
+    mostrarToast(marcadas.length + ' oficina(s) restaurada(s) neste aparelho.','sucesso');
   });
 }
 
@@ -3208,47 +3023,34 @@ setTimeout(()=>{
 
 /** Publica oficinas locais/pendentes selecionadas no catálogo oficial (admin). */
 function publicarSelecionadasNoFirebase(){
+  if(!window.AdminService){ mostrarToast('AdminService indisponível.','erro'); return; }
+  const aux0 = _auxLocal();
+  const prep0 = EquipecasCore.prepararPublicacao(oficinas, aux0.pendentes);
+  if(!prep0.ops.length){
+    mostrarToast('Nenhuma oficina local/pendente para publicar.','erro');
+    return;
+  }
+  const nUp = prep0.ops.filter(function(o){ return o._operacao === 'atualizar'; }).length;
+  if(!confirm('Publicar no catálogo OFICIAL (visível a todos os motoristas)?\n\n' +
+    (prep0.ops.length - nUp) + ' oficina(s) nova(s) e ' + nUp + ' alteração(ões) de oficina oficial.\n' +
+    'Alterações baseadas em versão antiga serão REJEITADAS pelo servidor (nada é sobrescrito).')) return;
   exigirSenhaAdmin(function(senha){
-    const candidatas = (oficinas || []).filter(function(o){
-      return o && !o.deletada && (o.origem === 'local' || o.origem === 'pendente');
-    });
-    if (!candidatas.length) {
-      mostrarToast('Nenhuma oficina local/pendente para publicar.','erro');
-      return;
-    }
-    if (!window.AdminService) {
-      mostrarToast('AdminService indisponível.','erro');
-      return;
-    }
-    // Marca intenção: update se pendente com oficialId/uuid; create se local puro
-    const payload = candidatas.map(function(o){
-      const ehUpdate = o.origem === 'pendente' || !!o.oficialId || (o.origem === 'oficial' && o.uuid);
-      return Object.assign({}, o, {
-        _operacao: ehUpdate ? 'atualizar' : 'criar',
-        _oficialId: o.oficialId || o.uuid || null
-      });
-    });
+    // opIds de pendências legadas são gravados ANTES do envio
+    const prep = EquipecasCore.prepararPublicacao(oficinas, _auxLocal().pendentes);
+    LocalStorageService.salvarPendentes(prep.pendentes);
     mostrarToast('Publicando no Firebase...','');
-    AdminService.publicarComSenha(senha, payload)
+    AdminService.publicarComSenha(senha, prep.ops)
       .then(function(res){
+        const r = EquipecasCore.aplicarResultadoPublicacao(_estadoAtual(), _auxLocal().pendentes, res);
+        _aplicarEstado(r.estado);
+        LocalStorageService.salvarPendentes(r.pendentes);   // só remove pendências cujo opId foi aceito
+        salvarEstado();
         let msg = 'Publicação: ' + (res.adicionadas || 0) + ' nova(s)';
         if (res.atualizadas) msg += ', ' + res.atualizadas + ' atualizada(s)';
-        if (res.duplicatas) msg += ', ' + res.duplicatas + ' possível(is) duplicata(s)';
-        if (res.conflitos) msg += ', ' + res.conflitos + ' conflito(s)';
-        mostrarToast(msg, res.ok === false ? 'erro' : 'sucesso');
-        if (window.LocalStorageService) {
-          (res.detalheAdicionadas || []).forEach(function(a){ LocalStorageService.limparPendente(a.id); });
-          (res.detalheAtualizadas || []).forEach(function(a){ LocalStorageService.limparPendente(a.id); });
-        }
-        // Após update bem-sucedido, marca origem oficial localmente
-        (res.detalheAtualizadas || []).forEach(function(a){
-          const of = oficinas.find(function(o){ return o.uuid === a.id || o.oficialId === a.id || String(o.id) === String(a.id); });
-          if(of){ of.origem = 'oficial'; of.uuid = a.id; of.oficialId = a.id; }
-        });
-        (res.detalheAdicionadas || []).forEach(function(a){
-          const of = oficinas.find(function(o){ return o.nome === a.nome && (o.origem === 'local' || o.origem === 'pendente'); });
-          if(of){ of.origem = 'oficial'; of.uuid = a.id; }
-        });
+        if (res.duplicatas) msg += ', ' + res.duplicatas + ' possível(is) duplicata(s) (revisar)';
+        if (res.conflitos) msg += ', ' + res.conflitos + ' CONFLITO(S) — nada foi sobrescrito';
+        mostrarToast(msg, res.conflitos ? 'erro' : 'sucesso');
+        if(r.conflitos.length) abrirModalConflitos(r.conflitos);
         return restaurarDaNuvem();
       })
       .then(function(){
@@ -3256,10 +3058,96 @@ function publicarSelecionadasNoFirebase(){
         rerenderizarAposSincronizarNuvem();
       })
       .catch(function(err){
-        const msg = (err && err.message) || String(err);
-        mostrarToast('⚠ Publicação falhou: ' + msg, 'erro');
+        mostrarToast('⚠ Publicação falhou: ' + ((err && err.message) || err), 'erro');
       });
   });
+}
+
+/* ---------- Conflitos de edição concorrente (revisão consciente) ---------- */
+let _conflitosAbertos = [];
+
+/** Conflitos locais detectáveis sem publicar: pendência cuja versão-base ≠ versão atual do servidor. */
+function revisarConflitosLocais(){
+  const lista = [];
+  const pend = _auxLocal().pendentes;
+  Object.keys(pend).forEach(function(u){
+    const atual = _catalogoNuvem.get(u);
+    const p = pend[u];
+    if(!atual){ return; }
+    const versaoAtual = Number.isFinite(atual.versao) ? atual.versao : 0;
+    if(p.versaoBase === versaoAtual) return;
+    lista.push({
+      tipo: (p.versaoBase === null || p.versaoBase === undefined) ? 'versao_base_ausente' : 'versao_divergente',
+      id: u, versaoBase: p.versaoBase === undefined ? null : p.versaoBase, versaoAtual: versaoAtual,
+      atual: EquipecasCore.extrairCampos(atual), pendente: EquipecasCore.extrairCampos(Object.assign({}, atual, EquipecasCore.camposDoPendente(p))),
+      base: p.base || null
+    });
+  });
+  if(!lista.length){ mostrarToast(_catalogoNuvem.size ? 'Nenhum conflito de edição.' : 'Sincronize com o Firebase primeiro.', ''); return; }
+  abrirModalConflitos(lista);
+}
+
+function abrirModalConflitos(lista){
+  _conflitosAbertos = lista || [];
+  const box = document.getElementById('listaConflitos');
+  box.innerHTML = '';
+  _conflitosAbertos.forEach(function(c, i){
+    const of = oficinas.find(function(o){ return o.uuid === c.id; });
+    const pend = _auxLocal().pendentes[c.id] || {};
+    const atual = c.atual || {}; const meu = c.pendente || EquipecasCore.camposDoPendente(pend);
+    const base = c.base || pend.base || null;
+    const campos = EquipecasCore.CAMPOS_EDITAVEIS.filter(function(k){
+      return JSON.stringify(atual[k] == null ? null : atual[k]) !== JSON.stringify(meu[k] == null ? null : meu[k]) ||
+             (base && JSON.stringify(base[k] == null ? null : base[k]) !== JSON.stringify(atual[k] == null ? null : atual[k]));
+    });
+    const motivo = c.tipo === 'oficial_nao_encontrada' ? 'Esta oficina não existe mais no catálogo oficial.'
+      : c.tipo === 'oficialmente_excluida' ? 'Esta oficina foi excluída oficialmente.'
+      : c.tipo === 'versao_base_ausente' ? 'Alteração criada antes do controle de versão: confira os dados atuais antes de reaplicar.'
+      : 'Esta oficina foi modificada por outro dispositivo (versão ' + c.versaoBase + ' → ' + c.versaoAtual + ').';
+    const fmt = function(v){ return v == null || v === '' ? '—' : (typeof v === 'boolean' ? (v ? 'Sim' : 'Não') : escapeHtml(String(v))); };
+    const outro = c.camposAlteradosPorOutro || [];
+    const linhas = campos.map(function(k){
+      return '<tr><td>' + escapeHtml(EquipecasCore.ROTULOS_CAMPOS[k] || k) + (outro.indexOf(k) >= 0 ? ' ⚠' : '') + '</td>' +
+        '<td>' + fmt(base ? base[k] : null) + '</td><td>' + fmt(atual[k]) + '</td><td>' + fmt(meu[k]) + '</td></tr>';
+    }).join('');
+    const card = document.createElement('div');
+    card.className = 'card-conflito';
+    card.innerHTML =
+      '<div style="font-weight:600;">' + escapeHtml((of && of.nome) || meu.nome || c.id) + '</div>' +
+      '<div class="legenda" style="margin:4px 0 8px;">' + motivo + '</div>' +
+      (linhas ? '<div class="tabela-conflito"><table><thead><tr><th>Campo</th><th>Original</th><th>Atual (servidor)</th><th>Minha alteração</th></tr></thead><tbody>' + linhas + '</tbody></table></div>' : '') +
+      '<div class="linha-btns">' +
+        (c.tipo === 'versao_divergente' || c.tipo === 'versao_base_ausente'
+          ? '<button class="btn pequeno sucesso" onclick="resolverConflitoUI(' + i + ',\'manter_minha\')">Manter minha alteração sobre a versão atual</button>' : '') +
+        '<button class="btn pequeno perigo" onclick="resolverConflitoUI(' + i + ',\'descartar_minha\')">Descartar minha alteração</button>' +
+      '</div>';
+    box.appendChild(card);
+  });
+  document.getElementById('modalConflitos').classList.remove('oculto');
+}
+
+function fecharModalConflitos(){
+  document.getElementById('modalConflitos').classList.add('oculto');
+}
+
+/** Decisão explícita do administrador. "Manter" só re-baseia a pendência; a publicação continua manual. */
+function resolverConflitoUI(i, acao){
+  const c = _conflitosAbertos[i]; if(!c) return;
+  const atualCloud = _catalogoNuvem.get(c.id) || null;
+  const atualRef = c.atual ? Object.assign({}, c.atual, { versao: c.versaoAtual }) : atualCloud;
+  if(acao === 'descartar_minha' && !confirm('Descartar definitivamente a alteração pendente desta oficina?')) return;
+  const r = EquipecasCore.resolverConflito(_auxLocal().pendentes, c.id, acao, atualRef);
+  if(!r.ok){ mostrarToast('Não foi possível resolver: ' + r.erro, 'erro'); return; }
+  LocalStorageService.salvarPendentes(r.pendentes);
+  if(acao === 'descartar_minha'){
+    // volta a exibir a versão oficial atual
+    restaurarDaNuvem().then(function(){ rerenderizarAposSincronizarNuvem(); });
+  } else {
+    aplicarOficinasDaNuvem({ oficinas: Array.from(_catalogoNuvem.values()) }); salvarEstado();
+  }
+  _conflitosAbertos.splice(i, 1);
+  mostrarToast(acao === 'manter_minha' ? 'Alteração mantida: publique novamente para aplicá-la.' : 'Alteração descartada.', 'sucesso');
+  if(_conflitosAbertos.length) abrirModalConflitos(_conflitosAbertos); else fecharModalConflitos();
 }
 
 /** Exclusão oficial via Cloud Function. */
@@ -3269,12 +3157,13 @@ function excluirOficinaOficialmente(id){
   if (!confirm('Excluir DEFINITIVAMENTE "' + (of.nome||'') + '" do catálogo oficial de todos os dispositivos?\n\nRotas já salvas neste aparelho manterão o snapshot da parada.')) return;
   exigirSenhaAdmin(function(senha){
     const alvo = of.uuid || of.oficialId || of.id;
-    preservarSnapshotNasRotas(of);
     AdminService.excluirOficialComSenha(senha, alvo)
       .then(function(){
-        // Remove do catálogo local; NÃO remove oficinaIds das rotas
-        oficinas = oficinas.filter(function(o){ return o.id !== of.id && o.uuid !== of.uuid; });
-        if (window.LocalStorageService) LocalStorageService.limparPendente(alvo);
+        const aux = _auxLocal();
+        const r = EquipecasCore.aplicarExclusaoOficial(_estadoAtual(), aux.pendentes, aux.exclusoesLocais, alvo);
+        _aplicarEstado(r.estado);
+        LocalStorageService.salvarPendentes(r.pendentes);
+        LocalStorageService.salvarExclusoes(r.exclusoesLocais);
         salvarEstado();
         recalcularOrdemPorDistancia();
         renderListaOficinas(false);

@@ -1,0 +1,10 @@
+{
+  "name": "equipecas-rotas",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Equipe Peças – Rotas (frontend estático GitHub Pages). Testes sem dependências externas.",
+  "scripts": {
+    "test": "node executar-testes.js",
+    "test:emulador": "node testes-emulador.js"
+  }
+}

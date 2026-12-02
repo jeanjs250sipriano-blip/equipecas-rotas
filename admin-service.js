@@ -78,35 +78,33 @@
   }
 
   /**
-   * Publica oficinas selecionadas (merge) via Cloud Function.
+   * Publica operações preparadas por EquipecasCore.prepararPublicacao (merge, com versão-base).
+   * Envia em lotes de 100 e consolida o resultado. A comparação de versão e a
+   * gravação acontecem no SERVIDOR dentro de transação Firestore.
    * @param {string} senha
-   * @param {Array} listaOficinas - registros a publicar
+   * @param {Array} ops - operações {_operacao:'atualizar'|'criar', opId, versaoBase, base, dados...}
    */
-  function publicarComSenha(senha, listaOficinas) {
+  function publicarComSenha(senha, ops) {
     if (!global.FirebaseService) {
       return Promise.reject(new Error('FirebaseService não carregado'));
     }
-    // Remove fotos e campos locais antes de enviar
-    const limpas = (listaOficinas || []).map(function (o) {
-      return {
-        id: o.uuid || o.id,
-        uuid: o.uuid || null,
-        idNumerico: typeof o.id === 'number' ? o.id : (o.idNumerico != null ? o.idNumerico : null),
-        nome: o.nome,
-        endereco: o.endereco || null,
-        cidade: o.cidade || null,
-        estado: o.estado || null,
-        telefone: o.telefone || null,
-        mapsLink: o.mapsLink || '',
-        lat: o.lat != null ? +o.lat : null,
-        lng: o.lng != null ? +o.lng : null,
-        verificada: !!o.verificada,
-        deletada: false,
-        _operacao: o._operacao || (o.origem === 'pendente' || o.oficialId ? 'atualizar' : 'criar'),
-        _oficialId: o._oficialId || o.oficialId || o.uuid || null
-      };
-    });
-    return global.FirebaseService.publicarOficinas(senha, limpas);
+    const TAM = 100;
+    const lotes = [];
+    for (let i = 0; i < (ops || []).length; i += TAM) lotes.push(ops.slice(i, i + TAM));
+    const total = {
+      ok: true, adicionadas: 0, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0,
+      detalheAdicionadas: [], detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: []
+    };
+    return lotes.reduce(function (p, lote) {
+      return p.then(function () {
+        return global.FirebaseService.publicarOficinas(senha, lote).then(function (r) {
+          ['adicionadas', 'atualizadas', 'duplicatas', 'conflitos', 'ignoradas'].forEach(function (k) { total[k] += r[k] || 0; });
+          ['detalheAdicionadas', 'detalheAtualizadas', 'detalheDuplicatas', 'detalheConflitos'].forEach(function (k) {
+            total[k] = total[k].concat(r[k] || []);
+          });
+        });
+      });
+    }, Promise.resolve()).then(function () { return total; });
   }
 
   function excluirOficialComSenha(senha, id) {

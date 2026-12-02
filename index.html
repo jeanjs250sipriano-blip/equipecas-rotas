@@ -444,13 +444,16 @@
     </div>
 
     <button class="btn" onclick="acionarSelecaoArquivoBackup()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9l-.81-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg> Restaurar Backup Local (Carregar Arquivo)</button>
-    <div class="legenda">Carrega oficinas de um arquivo .json/.txt salvo no dispositivo.</div>
+    <div class="legenda">Restaura backup local completo (v2) ou antigo (.json/.txt). Nunca publica no Firebase.</div>
 
     <button class="btn sucesso" onclick="gerarPublicarBackupOficial()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg> Gerar e Publicar Backup Oficial</button>
-    <div class="legenda">Gera backup local e, com senha administrativa, o backup oficial do catálogo no Firebase.</div>
+    <div class="legenda">Baixa o backup LOCAL COMPLETO deste aparelho (oficinas, fotos, rotas, pendências, exclusões locais) e, com senha administrativa, o backup oficial do catálogo.</div>
 
     <button class="btn sucesso" onclick="publicarSelecionadasNoFirebase()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg> Publicar locais/pendentes no Firebase</button>
     <div class="legenda">Envia oficinas locais e alterações pendentes para o catálogo oficial (merge, sem sobrescrita automática). Exige senha administrativa validada no servidor.</div>
+
+    <button class="btn" onclick="revisarConflitosLocais()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> Revisar conflitos de edição</button>
+    <div class="legenda">Mostra alterações pendentes baseadas em uma versão antiga do catálogo oficial e permite resolvê-las conscientemente.</div>
 
     <button class="btn" onclick="testarConexaoNuvem()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Testar conexão Firebase</button>
     <div class="legenda">Verifica se o Firebase Firestore está acessível (leitura pública do catálogo).</div>
@@ -472,9 +475,19 @@
     <div class="legenda">Apaga a lista atual e carrega 100% dos dados do arquivo.</div>
 
     <button class="btn sucesso" onclick="restaurarMesclarNovos()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg> Mesclar Novos</button>
-    <div class="legenda">Adiciona apenas as oficinas do arquivo que ainda não existem no sistema.</div>
+    <div class="legenda">Adiciona o que ainda não existe, remapeando IDs e as paradas das rotas importadas. Referências ambíguas são sinalizadas, não resolvidas.</div>
 
     <button class="btn" style="margin-top:16px;" onclick="fecharModalRestaurarOpcoes()">Cancelar</button>
+  </div>
+</div>
+
+<!-- ===================== MODAL: CONFLITOS DE EDIÇÃO ===================== -->
+<div class="modal-overlay oculto" id="modalConflitos">
+  <div class="modal-caixa">
+    <h2>Conflitos de edição</h2>
+    <div class="legenda">Outro dispositivo alterou estas oficinas depois da versão em que você baseou sua edição. <b>Nada foi sobrescrito</b> e sua alteração continua salva neste aparelho. Escolha o que fazer com cada uma.</div>
+    <div id="listaConflitos" style="margin-top:10px; max-height:55vh; overflow-y:auto;"></div>
+    <button class="btn" style="margin-top:12px;" onclick="fecharModalConflitos()">Decidir depois</button>
   </div>
 </div>
 
@@ -500,6 +513,7 @@
 
 
 <script src="firebase-config.js"></script>
+<script src="core.js"></script>
 <script src="local-storage.js"></script>
 <script src="firebase-service.js"></script>
 <script src="admin-service.js"></script>

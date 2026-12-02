@@ -1,0 +1,10 @@
+{
+  "name": "equipecas-functions",
+  "description": "Renomeie para functions/package.json no ambiente de deploy (fora do repositório GitHub Pages).",
+  "main": "index.js",
+  "engines": { "node": "20" },
+  "dependencies": {
+    "firebase-admin": "^12.0.0",
+    "firebase-functions": "^5.0.0"
+  }
+}

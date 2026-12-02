@@ -84,6 +84,38 @@
     }
   }
 
+  /** Converte um documento Firestore no formato interno (inclui `versao` p/ controle de concorrência). */
+  function docParaOficina(doc) {
+    const d = doc.data() || {};
+    let atualizadoEm = d.atualizadoEm || null;
+    if (atualizadoEm && typeof atualizadoEm.toDate === 'function') {
+      try { atualizadoEm = atualizadoEm.toDate().toISOString(); } catch (_) { atualizadoEm = null; }
+    }
+    return {
+      id: d.idNumerico != null ? d.idNumerico : doc.id,
+      uuid: doc.id,
+      nome: d.nome || '',
+      endereco: d.endereco || null,
+      cidade: d.cidade || null,
+      estado: d.estado || null,
+      telefone: d.telefone || null,
+      mapsLink: d.mapsLink || '',
+      lat: d.lat != null ? +d.lat : null,
+      lng: d.lng != null ? +d.lng : null,
+      verificada: !!d.verificada,
+      deletada: !!d.deletada,
+      versao: Number.isFinite(d.versao) ? d.versao : 0,
+      origem: 'oficial',
+      atualizadoEm: atualizadoEm
+    };
+  }
+
+  function snapParaLista(snap) {
+    const lista = [];
+    snap.forEach(function (doc) { lista.push(docParaOficina(doc)); });
+    return lista;
+  }
+
   function colecaoOficinas() {
     const nome = global.FIRESTORE_COLECAO_OFICINAS || 'oficinas_oficiais';
     return _db.collection(nome);
@@ -103,26 +135,7 @@
         _status = 'online';
         _ultimoErro = null;
         notificarStatus();
-        const lista = [];
-        snap.forEach(function (doc) {
-          const d = doc.data() || {};
-          lista.push({
-            id: d.idNumerico != null ? d.idNumerico : doc.id,
-            uuid: doc.id,
-            nome: d.nome || '',
-            endereco: d.endereco || null,
-            cidade: d.cidade || null,
-            estado: d.estado || null,
-            telefone: d.telefone || null,
-            mapsLink: d.mapsLink || '',
-            lat: d.lat != null ? +d.lat : null,
-            lng: d.lng != null ? +d.lng : null,
-            verificada: !!d.verificada,
-            deletada: !!d.deletada,
-            origem: 'oficial',
-            atualizadoEm: d.atualizadoEm || null
-          });
-        });
+        const lista = snapParaLista(snap);
         return lista;
       })
       .catch(function (err) {
@@ -134,26 +147,7 @@
         return colecaoOficinas()
           .get({ source: 'cache' })
           .then(function (snap) {
-            const lista = [];
-            snap.forEach(function (doc) {
-              const d = doc.data() || {};
-              lista.push({
-                id: d.idNumerico != null ? d.idNumerico : doc.id,
-                uuid: doc.id,
-                nome: d.nome || '',
-                endereco: d.endereco || null,
-                cidade: d.cidade || null,
-                estado: d.estado || null,
-                telefone: d.telefone || null,
-                mapsLink: d.mapsLink || '',
-                lat: d.lat != null ? +d.lat : null,
-                lng: d.lng != null ? +d.lng : null,
-                verificada: !!d.verificada,
-                deletada: !!d.deletada,
-                origem: 'oficial',
-                atualizadoEm: d.atualizadoEm || null
-              });
-            });
+            const lista = snapParaLista(snap);
             if (lista.length) {
               _status = 'offline';
               notificarStatus();
@@ -185,26 +179,7 @@
         _status = 'online';
         _ultimoErro = null;
         notificarStatus();
-        const lista = [];
-        snap.forEach(function (doc) {
-          const d = doc.data() || {};
-          lista.push({
-            id: d.idNumerico != null ? d.idNumerico : doc.id,
-            uuid: doc.id,
-            nome: d.nome || '',
-            endereco: d.endereco || null,
-            cidade: d.cidade || null,
-            estado: d.estado || null,
-            telefone: d.telefone || null,
-            mapsLink: d.mapsLink || '',
-            lat: d.lat != null ? +d.lat : null,
-            lng: d.lng != null ? +d.lng : null,
-            verificada: !!d.verificada,
-            deletada: !!d.deletada,
-            origem: 'oficial',
-            atualizadoEm: d.atualizadoEm || null
-          });
-        });
+        const lista = snapParaLista(snap);
         if (typeof callback === 'function') callback(lista);
       },
       function (err) {
@@ -291,6 +266,7 @@
     observarOficinasOficiais,
     chamarAdmin,
     publicarOficinas,
+    docParaOficina,
     excluirOficinaOficial,
     gerarBackupOficial,
     testarConexao

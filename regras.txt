@@ -24,6 +24,10 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // Coleções administrativas internas (_oficinas_excluidas = lápides de exclusão oficial,
+    // _auditoria_admin = log): escritas SOMENTE pelo Admin SDK (Cloud Functions); leitura pública
+    // também é NEGADA pela regra padrão abaixo.
+
     // Bloqueia qualquer outra coleção por padrão
     match /{document=**} {
       allow read, write: if false;

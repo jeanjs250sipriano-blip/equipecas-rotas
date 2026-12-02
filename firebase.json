@@ -3,6 +3,10 @@
     "rules": "regras.txt",
     "indexes": "firestore.indexes.json"
   },
+  "emulators": {
+    "firestore": { "port": 8080 },
+    "ui": { "enabled": false }
+  },
   "hosting": {
     "public": ".",
     "ignore": [
@@ -10,7 +14,14 @@
       "**/.*",
       "**/node_modules/**",
       "cloud-functions.js",
-      "README.md"
+      "cloud-functions-core.js",
+      "functions-package.json",
+      "package.json",
+      "test*.js",
+      "testes-*.js",
+      "executar-testes.js",
+      "*.md",
+      "regras.txt"
     ]
   }
 }
