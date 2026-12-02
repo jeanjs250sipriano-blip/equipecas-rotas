@@ -91,3 +91,10 @@ Link público sem login/e-mail/instalação; leitura pública; escrita só via F
 
 ## 8. Configurações que dependem do proprietário
 `firebase-config.js` (apiKey/projectId…), projeto Firebase + Firestore, publicação das regras, segredo `ADMIN_PASSWORD`, deploy das Functions e região, restrição do token Mapbox por domínio, push para o GitHub Pages, execução dos testes do Emulator/Firebase real.
+
+## 9. Correção visual (pós-entrega): CSS inválido
+
+**Sintoma:** app em produção sem cores (painéis transparentes, botões sem fundo).
+**Causa-raiz:** `styles.css` começava com `<style>` (linha 1) e terminava com `</style>`, sobras da separação do HTML único em arquivos na etapa 1/2. Esse texto invalida a regra `:root`, e todas as variáveis de cor (`--fundo-card`, `--primaria`…) ficavam indefinidas. O defeito já existia no ZIP recebido; não foi introduzido pela etapa 3, mas o CSS novo do modal de conflitos também caía fora do trecho válido.
+**Correção:** tags removidas + camada "Tema claro moderno (v3)" no fim do `styles.css` (maior contraste, cantos 18px, sombras suaves, botões com gradiente, barra inferior com pílula ativa, campos de 48px, modais brancos). Estrutura, ícones e comportamento intactos.
+**Verificação:** renderizado em Chromium headless (390×844) — início, rotas, detalhe da rota, oficinas, formulário, ajustes, painel de backup e modal de conflitos. Não testado em aparelho real nem sob sol direto.

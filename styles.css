@@ -1,4 +1,3 @@
-<style>
 :root{
   --fundo:#F1F5F9;
   --fundo-card:#FFFFFF;
@@ -542,7 +541,6 @@ body.modo-desktop #topbar{
   word-break:break-all;
 }
 
-</style>
 
 /* ===== Conflitos de edição ===== */
 .card-conflito{ border:1px solid var(--borda); border-radius:12px; padding:12px; margin-bottom:10px; background:var(--fundo-card); }
@@ -550,3 +548,92 @@ body.modo-desktop #topbar{
 .tabela-conflito table{ width:100%; border-collapse:collapse; font-size:12.5px; }
 .tabela-conflito th, .tabela-conflito td{ text-align:left; padding:5px 6px; border-bottom:1px solid var(--borda); vertical-align:top; word-break:break-word; }
 .tabela-conflito th{ color:var(--texto-sec); font-weight:600; font-size:11px; }
+
+/* =========================================================================
+   TEMA CLARO MODERNO (v3) — alto contraste, próprio para uso sob luz do dia
+   Camada de refinamento: ajusta variáveis e acabamento sem mudar a estrutura.
+   ========================================================================= */
+:root{
+  --fundo:#F3F5F9;
+  --fundo-card:#FFFFFF;
+  --fundo-card-hover:#F1F4F9;
+  --borda:#D5DDE8;
+  --primaria:#D91F26;
+  --primaria-hover:#B3161C;
+  --sucesso:#15803D;
+  --texto:#0B1220;
+  --texto-sec:#475569;
+  --texto-desab:#7A8799;
+  --sombra-sm:0 1px 2px rgba(15,23,42,.06), 0 2px 8px rgba(15,23,42,.05);
+  --sombra-md:0 2px 4px rgba(15,23,42,.05), 0 8px 22px rgba(15,23,42,.08);
+}
+body{ background:#E6EAF1; }
+#app{ background:linear-gradient(180deg,#FFFFFF 0,#F3F5F9 240px); box-shadow:0 0 48px rgba(15,23,42,.10); }
+
+/* Barras */
+#topbar{ background:rgba(255,255,255,.92); -webkit-backdrop-filter:saturate(1.4) blur(10px); backdrop-filter:saturate(1.4) blur(10px); border-bottom-color:var(--borda); }
+#bottombar{ background:rgba(255,255,255,.97); border-top:1px solid var(--borda); box-shadow:0 -6px 20px rgba(15,23,42,.06); }
+.tab-btn{ font-weight:600; color:var(--texto-sec); }
+.tab-btn.ativo::after{ content:none; }
+.tab-btn.ativo .ic{ background:rgba(217,31,38,.12); width:56px; border-radius:14px; }
+.tab-btn .ic{ transition:background .15s ease, width .15s ease; }
+
+/* Títulos */
+h1.titulo-pagina{ font-size:28px; font-weight:800; letter-spacing:-.035em; }
+h1.titulo-pagina::after{ width:44px; height:4px; border-radius:4px; background:linear-gradient(90deg,var(--primaria),#F2575D); }
+.subtitulo{ color:var(--texto-sec); font-size:12.5px; letter-spacing:.07em; }
+.legenda{ color:var(--texto-sec); }
+
+/* Botões */
+.btn{ border-radius:14px; min-height:48px; font-weight:600; border:1.5px solid var(--borda); box-shadow:var(--sombra-sm); }
+.btn:active{ transform:scale(.975); }
+.btn.primario{
+  background:linear-gradient(180deg,#E8353D 0%,#D01920 100%); border:none; color:#fff;
+  box-shadow:0 6px 16px rgba(217,31,38,.30), inset 0 1px 0 rgba(255,255,255,.18);
+}
+.btn.primario:active{ background:var(--primaria-hover); box-shadow:0 2px 6px rgba(217,31,38,.3); }
+.btn.sucesso{
+  background:linear-gradient(180deg,#1F9A4D 0%,#15803D 100%); border:none; color:#fff;
+  box-shadow:0 6px 16px rgba(21,128,61,.28), inset 0 1px 0 rgba(255,255,255,.16);
+}
+.btn.perigo{ background:#fff; border:1.5px solid rgba(217,31,38,.55); color:var(--perigo); box-shadow:none; }
+.btn.pequeno{ min-height:38px; border-radius:12px; }
+.btn:disabled{ box-shadow:none; }
+.btn svg{ stroke-width:2; }
+
+/* Campos */
+input[type=text], input[type=search], input[type=file], input[type=url], textarea, select.sel{
+  border:1.5px solid #CBD5E1; border-radius:12px; background:#fff; min-height:48px; color:var(--texto);
+}
+input::placeholder, textarea::placeholder{ color:var(--texto-desab); }
+input:focus, textarea:focus, select.sel:focus{ border-color:var(--primaria); box-shadow:0 0 0 4px rgba(217,31,38,.14); }
+.btn-voz{ border-radius:12px; border:1.5px solid #CBD5E1; background:#fff; }
+label.rotulo{ color:var(--texto-sec); font-weight:600; }
+
+/* Cartões */
+.card, .card-rota, .card-oficina, .card-launcher, .card-ajuste, .lista-caixa, .lista-sugestoes-geo{
+  border:1px solid var(--borda); border-radius:18px; box-shadow:var(--sombra-md); background:#fff;
+}
+.card-rota, .card-oficina{ padding:16px 18px; }
+.card-launcher{ padding:20px 16px; }
+.card-launcher .ic{ width:46px; height:46px; border-radius:14px; background:linear-gradient(135deg,rgba(217,31,38,.16),rgba(217,31,38,.07)); }
+.card-launcher .nome{ font-size:17px; }
+.card-oficina .nome{ font-weight:700; font-size:15.5px; }
+.card-oficina .distancia{ background:rgba(217,31,38,.10); color:var(--primaria); font-weight:700; }
+.card-rota .status{ background:rgba(217,31,38,.10); color:var(--primaria); font-weight:700; }
+.item-lista{ padding:13px 16px; }
+.chip-acao, .btn-foto-rapida, .btn-mapa-rapida{ background:#fff; border:1.5px solid var(--borda); color:var(--texto-sec); }
+.vazio-forte{ font-size:17px; }
+
+/* Modais */
+.modal-overlay{ background:rgba(11,18,32,.55); -webkit-backdrop-filter:blur(3px); backdrop-filter:blur(3px); }
+.modal-caixa{ background:#fff; border:1px solid var(--borda); border-radius:22px; padding:24px 22px; box-shadow:0 24px 60px rgba(11,18,32,.28); }
+.modal-caixa h2{ font-size:18px; letter-spacing:-.01em; }
+
+/* Conflitos de edição */
+.card-conflito{ border-radius:16px; background:#fff; box-shadow:var(--sombra-sm); }
+
+/* Acessibilidade: respeita redução de movimento */
+@media (prefers-reduced-motion: reduce){ *{ animation:none !important; transition:none !important; } }
+.tabela-conflito th{ white-space:nowrap; font-size:10.5px; padding-right:4px; }
+.tabela-conflito td:first-child{ white-space:nowrap; }
