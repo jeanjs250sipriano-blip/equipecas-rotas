@@ -56,6 +56,9 @@
     try {
       _app = firebase.initializeApp(cfg);
       _db = firebase.firestore();
+      // Alguns navegadores/redes (ex.: Brave com Shields, proxies) bloqueiam o canal de streaming do
+      // Firestore; com isso o SDK cai sozinho para long-polling em vez de falhar em silêncio.
+      try { _db.settings({ experimentalAutoDetectLongPolling: true, merge: true }); } catch (_) {}
       // Persistência offline do Firestore (cache local)
       try {
         _db.enablePersistence({ synchronizeTabs: true }).catch(function (err) {
@@ -258,8 +261,42 @@
     });
   }
 
+  /**
+   * Diagnóstico completo, em 3 etapas independentes:
+   *  1) configuração; 2) LEITURA do Firestore direto do servidor (não do cache);
+   *  3) Cloud Function ALCANÇÁVEL (chamada com senha vazia: "permission-denied" = função implantada e
+   *     respondendo; "not-found" = não implantada / nome ou região errados).
+   * Nunca grava nada.
+   */
+  function diagnosticar() {
+    const r = { configurado: false, leitura: null, funcao: null };
+    if (!init() || !_db) {
+      r.leitura = { ok: false, codigo: 'config', mensagem: _ultimoErro || 'Firebase não inicializado' };
+      r.funcao = { ok: false, estado: 'nao_testada' };
+      return Promise.resolve(r);
+    }
+    r.configurado = true;
+    return colecaoOficinas().get({ source: 'server' })
+      .then(function (snap) { r.leitura = { ok: true, quantidade: snap.size }; })
+      .catch(function (err) { r.leitura = { ok: false, codigo: (err && err.code) || '', mensagem: (err && err.message) || String(err) }; })
+      .then(function () {
+        return chamarAdmin('adminBackupOficial', { senhaAdmin: '' })
+          .then(function () { r.funcao = { ok: true, estado: 'respondeu' }; })
+          .catch(function (err) {
+            const codigo = (err && err.code) || '';
+            r.funcao = {
+              ok: codigo === 'functions/permission-denied' || codigo === 'permission-denied',
+              estado: /permission-denied/.test(codigo) ? 'implantada' : (/not-found/.test(codigo) ? 'nao_implantada' : 'erro'),
+              codigo: codigo, mensagem: (err && err.message) || String(err)
+            };
+          });
+      })
+      .then(function () { return r; });
+  }
+
   global.FirebaseService = {
     init,
+    diagnosticar,
     getStatus,
     onStatusChange,
     carregarOficinasOficiais,

@@ -2535,6 +2535,7 @@ function atualizarResumoCatalogo(){
   el.innerHTML = '<b>Catálogo oficial neste aparelho:</b> ' + oficiais + ' oficina(s)<br>' +
     '<b>Só neste aparelho (não publicadas):</b> ' + soAqui + '<br>' +
     '<b>Alterações pendentes:</b> ' + pend + (st ? '<br><b>Conexão com a nuvem:</b> ' + escapeHtml(String(st)) : '') +
+    (function(){ try{ const u = JSON.parse(localStorage.getItem('equipecas_ultima_publicacao_v1')||'null'); return u ? '<br><b>Última publicação:</b> ' + escapeHtml(new Date(u.em).toLocaleString('pt-BR')) + ' — ' + escapeHtml(String(u.texto).slice(0,220)) : ''; }catch(_){ return ''; } })() +
     (soAqui ? '<br><span style="color:var(--primaria);font-weight:600;">Para os outros motoristas receberem, use “Publicar oficinas deste aparelho no catálogo oficial”.</span>' : '');
 }
 
@@ -2720,22 +2721,49 @@ async function lerErroJsonBin(res){
 
 /** Testa a conexão com a Firebase (chave + Bin ID) e mostra o resultado direto na tela,
  *  sem precisar abrir o console do navegador. */
+/** Traduz erros do Firebase/Functions em texto claro, com o que fazer. */
+function explicarErroFirebase(err){
+  const codigo = String((err && err.code) || '').replace('functions/','').replace('firestore/','');
+  const msg = (err && err.message) ? String(err.message) : String(err || 'erro desconhecido');
+  const dicas = {
+    'permission-denied': 'A senha administrativa está incorreta (ou, na leitura, as regras do Firestore negam leitura).',
+    'not-found': 'A Cloud Function não está implantada com este nome/região (southamerica-east1). Reimplante as Functions.',
+    'unauthenticated': 'Requisição sem autenticação aceita. Confira as regras e a função.',
+    'resource-exhausted': 'Muitas tentativas de senha incorretas. Aguarde ~15 minutos.',
+    'deadline-exceeded': 'A função demorou demais (tempo esgotado). Tente publicar de novo; as oficinas já gravadas não duplicam.',
+    'unavailable': 'Sem conexão com o servidor do Firebase agora. Verifique a internet/bloqueadores e tente de novo.',
+    'internal': 'Erro interno ou função fora do ar/CORS. Veja Firebase Console → Functions → Logs.',
+    'invalid-argument': 'O servidor recusou os dados enviados (veja a mensagem).',
+    'failed-precondition': 'Operação recusada pelo servidor (veja a mensagem; pode faltar um índice/configuração).'
+  };
+  return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '');
+}
+
+function registrarUltimaPublicacao(texto){
+  try{ localStorage.setItem('equipecas_ultima_publicacao_v1', JSON.stringify({ em: new Date().toISOString(), texto: texto })); }catch(_){}
+  try{ atualizarResumoCatalogo(); }catch(_){}
+}
+
 function testarConexaoNuvem(){
-  if (!window.FirebaseService) {
+  if (!window.FirebaseService || !FirebaseService.diagnosticar) {
     alert('⚠ Firebase ainda não carregado.');
     return;
   }
-  mostrarToast('Testando conexão com o Firebase...', '');
-  FirebaseService.testarConexao()
-    .then(function(res){
-      alert('✓ Conexão com o Firebase OK.\n\nOficinas no catálogo oficial: ' + (res.quantidade != null ? res.quantidade : '?'));
-      mostrarToast('Conexão com o Firebase OK.','sucesso');
-    })
-    .catch(function(err){
-      console.error('Erro ao testar Firebase:', err);
-      alert('✗ Falha na conexão com o Firebase:\n\n' + (err && err.message ? err.message : err));
-      mostrarToast('⚠ Falha ao conectar com o Firebase.','erro');
-    });
+  mostrarToast('Diagnosticando a nuvem...', '');
+  FirebaseService.diagnosticar().then(function(r){
+    const L = r.leitura || {}, F = r.funcao || {};
+    let txt = 'DIAGNÓSTICO DA NUVEM\n\n';
+    txt += '1) Configuração: ' + (r.configurado ? 'OK' : 'INCOMPLETA (firebase-config.js)') + '\n';
+    txt += '2) Leitura do catálogo (servidor): ' + (L.ok ? 'OK — ' + L.quantidade + ' oficina(s) no Firebase' : 'FALHOU — ' + explicarErroFirebase({ code: L.codigo, message: L.mensagem })) + '\n';
+    txt += '3) Função de publicação: ' +
+      (F.estado === 'implantada' ? 'OK — implantada e respondendo' :
+       F.estado === 'nao_testada' ? 'não testada' :
+       'PROBLEMA — ' + explicarErroFirebase({ code: F.codigo, message: F.mensagem })) + '\n';
+    if (L.ok && L.quantidade === 0) txt += '\nO Firebase está VAZIO: nenhuma oficina foi publicada ainda (ou a publicação falhou).';
+    if (L.ok && F.estado === 'implantada' && L.quantidade > 0) txt += '\nTudo certo: outros aparelhos devem receber essas oficinas sozinhos.';
+    alert(txt);
+    mostrarToast(L.ok && F.estado === 'implantada' ? 'Nuvem OK.' : '⚠ Há problema na nuvem (veja o aviso).', L.ok && F.estado === 'implantada' ? 'sucesso' : 'erro');
+  });
 }
 
 function gerarPublicarBackupOficial(){
@@ -3075,21 +3103,33 @@ function publicarSelecionadasNoFirebase(){
         if (res.duplicatas) msg += ', ' + res.duplicatas + ' possível(is) duplicata(s) (revisar)';
         if (res.conflitos) msg += ', ' + res.conflitos + ' CONFLITO(S) — nada foi sobrescrito';
         mostrarToast(msg, res.conflitos ? 'erro' : 'sucesso');
+        _resumoPub = { msg: msg, res: res };
         if(r.conflitos.length) abrirModalConflitos(r.conflitos);
-        return restaurarDaNuvem();
+        // VERIFICAÇÃO: relê o catálogo direto do servidor para provar que gravou
+        return FirebaseService.carregarOficinasOficiais().then(function(lista){
+          aplicarOficinasDaNuvem({ oficinas: lista }); salvarEstado();
+          const fim = msg + '.\n\nVerificação: o catálogo oficial no Firebase agora tem ' + lista.length + ' oficina(s).' +
+            ((res.duplicatas || 0) ? '\n\n' + res.duplicatas + ' oficina(s) parecem duplicadas de outras já existentes e NÃO foram enviadas.' : '');
+          registrarUltimaPublicacao(fim.replace(/\n+/g,' '));
+          alert('✓ ' + fim);
+        });
       })
       .then(function(){
         recalcularOrdemPorDistancia();
         rerenderizarAposSincronizarNuvem();
       })
       .catch(function(err){
-        mostrarToast('⚠ Publicação falhou: ' + ((err && err.message) || err), 'erro');
+        console.error('Publicação falhou:', err);
+        const t = explicarErroFirebase(err);
+        registrarUltimaPublicacao('FALHOU: ' + t.replace(/\n+/g,' '));
+        alert('✗ A publicação NÃO foi concluída.\n\n' + t + '\n\nNada foi apagado deste aparelho. Use “Testar conexão” para diagnosticar.');
       });
   });
 }
 
 /* ---------- Conflitos de edição concorrente (revisão consciente) ---------- */
 let _conflitosAbertos = [];
+let _resumoPub = null;
 
 /** Conflitos locais detectáveis sem publicar: pendência cuja versão-base ≠ versão atual do servidor. */
 function revisarConflitosLocais(){

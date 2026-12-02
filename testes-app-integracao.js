@@ -177,6 +177,29 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
     assert.strictEqual(chamou, 0);
   });
 
+  await t('A12 publicação que FALHA mostra aviso persistente com código+dica, preserva tudo e registra a última tentativa', async () => {
+    const st = new FakeStorage();
+    st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local' }] }));
+    const B = criarAmbiente(st, { lista: [] }); await esperar(); const avisos = []; B.ctx.alert = (m) => avisos.push(String(m));
+    for (const [codigo, trecho] of [['functions/not-found', 'não está implantada'], ['functions/permission-denied', 'senha administrativa está incorreta'], ['functions/deadline-exceeded', 'demorou demais']]) {
+      B.ctx.FirebaseService.publicarOficinas = async () => { const e = new Error('falhou'); e.code = codigo; throw e; };
+      B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(60);
+      const a = avisos[avisos.length - 1]; assert.ok(a.includes('NÃO foi concluída') && a.includes(trecho), codigo + ' → ' + a);
+    }
+    assert.strictEqual(B.ev('oficinas').length, 1); assert.ok(JSON.parse(st.getItem('equipecas_ultima_publicacao_v1')).texto.startsWith('FALHOU'));
+  });
+
+  await t('A13 publicação OK relê o servidor e informa o total real do catálogo (prova de gravação)', async () => {
+    const st = new FakeStorage(); const nuv = { lista: [] };
+    st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local' }, { id: 2, nome: 'Outra', origem: 'local' }] }));
+    const B = criarAmbiente(st, nuv); await esperar(); const avisos = []; B.ctx.alert = (m) => avisos.push(String(m));
+    B.ctx.FirebaseService.publicarOficinas = async (s, ops) => { ops.forEach((o, i) => nuv.lista.push({ id: o.localId, uuid: 'uuid-pub-0000000000' + i, nome: o.nome, versao: 1 }));
+      return { ok: true, adicionadas: ops.length, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0, detalheAdicionadas: ops.map((o, i) => ({ id: 'uuid-pub-0000000000' + i, localId: o.localId, opId: o.opId, versao: 1 })), detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [] }; };
+    B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(80);
+    assert.ok(avisos[avisos.length - 1].includes('agora tem 2 oficina'), avisos.join('|'));
+    assert.ok(B.ev('oficinas').every((o) => o.uuid));
+  });
+
   finalizar();
   setTimeout(() => process.exit(process.exitCode || 0), 50);
 })();

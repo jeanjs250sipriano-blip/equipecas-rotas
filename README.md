@@ -65,6 +65,8 @@ firebase deploy --only firestore:rules
 
 ### 3. Cloud Functions
 
+> **Requisito:** o projeto Firebase precisa estar no plano **Blaze** (pagamento conforme o uso; o uso deste app costuma ficar dentro da cota gratuita). Cloud Functions e Secret Manager **não funcionam no plano gratuito Spark**. Sem isso o deploy falha e a publicação nunca funciona (o app mostra "função não implantada").
+
 O GitHub Pages exige arquivos na raiz; o CLI do Firebase espera uma pasta `functions/`.
 
 **Procedimento recomendado (máquina do administrador):**

@@ -6,7 +6,7 @@
  * DEPLOY (fora do repositório do GitHub Pages):
  *
  *   mkdir equipecas-functions && cd equipecas-functions
- *   firebase init functions   # JavaScript, Node 18, mesmo projectId
+ *   firebase init functions   # JavaScript, Node 20, mesmo projectId
  *   # Copie ESTE arquivo para functions/index.js
  *   # e cloud-functions-core.js para functions/cloud-functions-core.js
  *   # (use functions-package.json como functions/package.json)
@@ -15,7 +15,7 @@
  *   # Digite senha FORTE e NOVA (não reutilize 3003 nem chaves JSONBin)
  *
  *   # package.json das functions:
- *   #   "engines": { "node": "18" }
+ *   #   "engines": { "node": "20" }
  *   #   "dependencies": {
  *   #     "firebase-admin": "^12.0.0",
  *   #     "firebase-functions": "^5.0.0"

@@ -203,5 +203,23 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     assert.strictEqual(B2.estado.oficinas.length, 3); assert.strictEqual(B2.estado.rotas.length, 1);
   });
 
+  await t('K21 diagnosticar() distingue: tudo OK / função não implantada / leitura bloqueada pelas regras / Firebase vazio', async () => {
+    const mk = (docs, leituraErr, funcCodigo) => {
+      const c2 = { console, navigator: { onLine: true }, setTimeout }; c2.window = c2; vm.createContext(c2);
+      c2.FIREBASE_CONFIG = { apiKey: 'AIzaX', projectId: 'p' };
+      const col = { get: async () => { if (leituraErr) { const e = new Error('Missing or insufficient permissions.'); e.code = leituraErr; throw e; } return { size: docs, forEach() {} }; } };
+      c2.firebase = { initializeApp: () => ({}), firestore: () => ({ settings() {}, enablePersistence: () => Promise.resolve(), collection: () => col }),
+        app: () => ({ functions: () => ({ httpsCallable: () => async () => { const e = new Error('x'); e.code = funcCodigo; throw e; } }) }) };
+      vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), c2); return c2.FirebaseService;
+    };
+    let r = await mk(326, null, 'functions/permission-denied').diagnosticar();
+    assert.ok(r.leitura.ok && r.leitura.quantidade === 326 && r.funcao.estado === 'implantada');
+    r = await mk(0, null, 'functions/not-found').diagnosticar(); assert.strictEqual(r.leitura.quantidade, 0); assert.strictEqual(r.funcao.estado, 'nao_implantada');
+    r = await mk(0, 'permission-denied', 'functions/permission-denied').diagnosticar(); assert.strictEqual(r.leitura.ok, false); assert.strictEqual(r.leitura.codigo, 'permission-denied');
+    r = await mk(0, null, 'functions/internal').diagnosticar(); assert.strictEqual(r.funcao.estado, 'erro');
+    const naoConf = { console, navigator: {}, setTimeout }; naoConf.window = naoConf; vm.createContext(naoConf); naoConf.FIREBASE_CONFIG = { apiKey: 'COLOQUE_SUA_API_KEY_AQUI', projectId: 'SEU_PROJETO_ID' };
+    vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), naoConf); assert.strictEqual((await naoConf.FirebaseService.diagnosticar()).configurado, false);
+  });
+
   finalizar();
 })();
