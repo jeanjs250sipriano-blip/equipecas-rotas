@@ -2514,7 +2514,23 @@ function exigirSenhaAdmin(acao){
   abrirModalSenha(acao);
 }
 
+/** Resumo visível do estado do catálogo: oficiais recebidas × oficinas ainda só deste aparelho. */
+function atualizarResumoCatalogo(){
+  const el = document.getElementById('resumoCatalogo'); if(!el) return;
+  const ativas = (oficinas||[]).filter(function(o){ return !o.deletada; });
+  const oficiais = ativas.filter(function(o){ return !!o.uuid; }).length;
+  const soAqui = ativas.filter(function(o){ return !o.uuid; }).length;
+  const pend = Object.keys(_auxLocal().pendentes || {}).length;
+  let st = '';
+  try{ const x = window.FirebaseService && FirebaseService.getStatus && FirebaseService.getStatus(); st = x && x.status ? x.status : ''; }catch(_){}
+  el.innerHTML = '<b>Catálogo oficial neste aparelho:</b> ' + oficiais + ' oficina(s)<br>' +
+    '<b>Só neste aparelho (não publicadas):</b> ' + soAqui + '<br>' +
+    '<b>Alterações pendentes:</b> ' + pend + (st ? '<br><b>Conexão com a nuvem:</b> ' + escapeHtml(String(st)) : '') +
+    (soAqui ? '<br><span style="color:var(--primaria);font-weight:600;">Para os outros motoristas receberem, use “Publicar oficinas deste aparelho no catálogo oficial”.</span>' : '');
+}
+
 function abrirModalAdmin(){
+  atualizarResumoCatalogo();
   document.getElementById('modalAdmin').classList.remove('oculto');
   atualizarPainelUsosMapbox();
 }

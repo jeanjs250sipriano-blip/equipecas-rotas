@@ -179,5 +179,29 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     assert.strictEqual(o.versao, 0); assert.strictEqual(o.uuid, 'x1');
   });
 
+  await t('K20 cenário do administrador: restaura backup local → publica → aparelho NOVO recebe sozinho (sem senha, sem backup)', async () => {
+    const db = new FakeFirestore(); const srv = criarServico({ db, FieldValue });
+    // Aparelho A restaura um backup local antigo (oficinas sem UUID = "só neste aparelho")
+    const pack = Core.interpretarBackup([{ id: 1, nome: 'Peças Norte', endereco: 'Rua A', cidade: 'Curitiba', lat: -25.4, lng: -49.2 }, { id: 2, nome: 'Peças Sul', endereco: 'Rua B', cidade: 'Curitiba' }]).pack;
+    const A = Core.restaurarSubstituir({ oficinas: [], rotas: [], proximoIdOficina: 1, proximoIdRota: 1 }, {}, pack);
+    assert.ok(A.estado.oficinas.every((o) => !o.uuid && o.origem === 'local'));
+    // Só "baixar backup" NÃO publica: nuvem continua vazia e o aparelho B não recebe nada
+    const antes = await db.collection('oficinas_oficiais').get(); assert.strictEqual(antes.size, 0);
+    // Publicar (botão correto)
+    const prep = Core.prepararPublicacao(A.estado.oficinas, {});
+    const res = await srv.publicar(prep.ops); assert.strictEqual(res.adicionadas, 2);
+    // Aparelho B (novo, sem nada salvo) abre o app: lê o catálogo público e integra automaticamente
+    const snap = await db.collection('oficinas_oficiais').get(); const lista = []; snap.forEach((d) => lista.push(FS.docParaOficina(d)));
+    const B = Core.aplicarCatalogoOficial({ oficinas: [], rotas: [], proximoIdOficina: 1, proximoIdRota: 1 }, lista, { pendentes: {}, exclusoesLocais: {} });
+    assert.deepStrictEqual(B.estado.oficinas.map((o) => o.nome).sort(), ['Peças Norte', 'Peças Sul']);
+    assert.ok(B.estado.oficinas.every((o) => o.uuid && o.origem === 'oficial'));
+    // Depois: o admin adiciona outra; B recebe na próxima leitura sem perder as suas rotas/locais
+    const nova = Core.prepararPublicacao([Core.normalizarOficina({ id: 3, nome: 'Peças Leste', endereco: 'Rua C', origem: 'local' })], {});
+    await srv.publicar(nova.ops);
+    const snap2 = await db.collection('oficinas_oficiais').get(); const l2 = []; snap2.forEach((d) => l2.push(FS.docParaOficina(d)));
+    const B2 = Core.aplicarCatalogoOficial(Object.assign({}, B.estado, { rotas: [{ id: 1, nome: 'R', oficinaIds: [B.estado.oficinas[0].id], paradasSnapshot: [] }] }), l2, {});
+    assert.strictEqual(B2.estado.oficinas.length, 3); assert.strictEqual(B2.estado.rotas.length, 1);
+  });
+
   finalizar();
 })();
