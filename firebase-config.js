@@ -22,3 +22,5 @@ window.FIREBASE_CONFIG = {
 /** Nome da coleção de oficinas oficiais no Firestore */
 window.FIRESTORE_COLECAO_OFICINAS = "oficinas_oficiais";
 
+/** Região das Cloud Functions (sul do Brasil) */
+window.FIREBASE_FUNCTIONS_REGION = "southamerica-east1";

@@ -315,10 +315,10 @@
       .then(function () {
         if (!ehAdminLogado()) { r.admin = { estado: 'nao_logado' }; return; }
         return _db.collection(NOME_PENDENTES).where('status', '==', 'aguardando').limit(1).get()
-          .then(function () { r.admin = { estado: 'admin_ok', email: usuarioAtual().email }; })
+          .then(function () { r.admin = { estado: 'admin_ok', email: usuarioAtual().email, uid: usuarioAtual().uid }; })
           .catch(function (err) {
             const codigo = (err && err.code) || '';
-            r.admin = { estado: /permission-denied/.test(codigo) ? 'conta_sem_permissao' : 'erro', codigo: codigo, mensagem: (err && err.message) || String(err), email: usuarioAtual().email };
+            r.admin = { estado: /permission-denied/.test(codigo) ? 'conta_sem_permissao' : 'erro', codigo: codigo, mensagem: (err && err.message) || String(err), email: usuarioAtual().email, uid: usuarioAtual().uid };
           });
       })
       .then(function () { return r; });

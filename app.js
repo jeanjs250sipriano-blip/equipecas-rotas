@@ -2740,7 +2740,13 @@ function explicarErroFirebase(err){
     'cancelado': 'Login do administrador cancelado.',
     'not-found': 'Registro não encontrado (talvez já processado por outro dispositivo).'
   };
-  return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '');
+  let extra = '';
+  if (codigo === 'permission-denied' && window.FirebaseService && FirebaseService.usuarioAtual) {
+    const u = FirebaseService.usuarioAtual();
+    extra = u ? '\n\nConta logada neste aparelho:\nE-mail: ' + (u.email || '—') + '\nUID: ' + u.uid + '\n(Esse UID precisa estar escrito, entre aspas, em regras.txt no lugar de COLE_AQUI_O_UID_DO_ADMINISTRADOR — e as regras precisam estar PUBLICADAS.)'
+              : '\n\nNenhuma conta de administrador está logada neste aparelho.';
+  }
+  return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '') + extra;
 }
 
 function registrarUltimaPublicacao(texto){
@@ -2760,9 +2766,9 @@ function testarConexaoNuvem(){
     txt += '1) Configuração: ' + (r.configurado ? 'OK' : 'INCOMPLETA (firebase-config.js)') + '\n';
     txt += '2) Leitura do catálogo (servidor): ' + (L.ok ? 'OK — ' + L.quantidade + ' oficina(s) no Firebase' : 'FALHOU — ' + explicarErroFirebase({ code: L.codigo, message: L.mensagem })) + '\n';
     txt += '3) Administrador: ' +
-      (A.estado === 'admin_ok' ? 'OK — logado como ' + A.email + ' e com permissão' :
+      (A.estado === 'admin_ok' ? 'OK — logado como ' + A.email + ' (UID ' + A.uid + ') e com permissão' :
        A.estado === 'nao_logado' ? 'não logado neste aparelho (o login é pedido ao publicar/aprovar)' :
-       A.estado === 'conta_sem_permissao' ? 'PROBLEMA — logado como ' + A.email + ', mas o Firestore recusa: esta conta não é a administradora nas regras (confira o UID em regras.txt e publique as regras)' :
+       A.estado === 'conta_sem_permissao' ? 'PROBLEMA — logado como ' + A.email + ' (UID ' + A.uid + '), mas o Firestore recusa: esse UID não é o que está nas regras. Copie este UID para regras.txt e publique as regras.' :
        A.estado === 'nao_testado' ? 'não testado' :
        'PROBLEMA — ' + explicarErroFirebase({ code: A.codigo, message: A.mensagem })) + '\n';
     if (L.ok && L.quantidade === 0) txt += '\nO Firebase está VAZIO: nenhuma oficina foi publicada ainda.';

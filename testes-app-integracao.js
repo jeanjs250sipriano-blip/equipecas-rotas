@@ -194,6 +194,7 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
       B.ctx.FirebaseService.publicarOficinas = async () => { const e = new Error('falhou'); e.code = codigo; throw e; };
       B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(60);
       const a = avisos[avisos.length - 1]; assert.ok(a.includes('NÃO foi concluída') && a.includes(trecho), codigo + ' → ' + a);
+      if (codigo === 'permission-denied') assert.ok(a.includes('UID: u') && a.includes('admin@teste.com'), 'mostra a conta/UID logada: ' + a);
     }
     assert.strictEqual(B.ev('oficinas').length, 1); assert.ok(JSON.parse(st.getItem('equipecas_ultima_publicacao_v1')).texto.startsWith('FALHOU'));
   });
