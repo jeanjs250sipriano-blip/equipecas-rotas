@@ -20,7 +20,7 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const APP_VERSION = '3.0.0';
+  const APP_VERSION = '4.0.0';
   const BACKUP_VERSION = 2;
   const CAMPOS_EDITAVEIS = ['nome', 'endereco', 'cidade', 'estado', 'telefone', 'mapsLink', 'lat', 'lng', 'verificada'];
   const ROTULOS_CAMPOS = {
@@ -95,6 +95,52 @@
 
   /** Oficial = possui UUID (id do documento no Firestore). */
   function ehOficial(o) { return !!(o && o.uuid); }
+
+  /* ---------------------------------------------- identificação única (idUnico) */
+  /**
+   * Toda oficina LOCAL recebe um `idUnico` (UUID) estável. Ele vira o ID do documento quando a
+   * oficina é publicada/aprovada, o que torna publicação e sincronização IDEMPOTENTES (sem duplicar).
+   * `uuid` continua significando "documento oficial no Firestore".
+   */
+  function garantirIdsUnicos(oficinas, gerar) {
+    const g = gerar || gerarId; let mudou = false;
+    const out = (oficinas || []).map(function (o) {
+      if (o && !o.uuid && !o.idUnico) { mudou = true; return Object.assign({}, o, { idUnico: g() }); }
+      return o;
+    });
+    return { oficinas: out, mudou: mudou };
+  }
+
+  /** Dados enviados à coleção `oficinas_pendentes` (sem foto: documentos pequenos). */
+  function montarPendenteEnvio(of, meta) {
+    meta = meta || {};
+    const c = extrairCampos(of);
+    return {
+      idUnico: String(of.idUnico), nome: c.nome, endereco: c.endereco, cidade: c.cidade, estado: c.estado,
+      telefone: c.telefone, mapsLink: c.mapsLink || '', lat: c.lat, lng: c.lng, verificada: !!c.verificada,
+      dispositivo: meta.dispositivo ? String(meta.dispositivo).slice(0, 64) : null,
+      appVersion: APP_VERSION, status: 'aguardando'
+    };
+  }
+
+  const MAX_TENTATIVAS_ENVIO = 5;
+  /** Oficinas criadas neste aparelho (após este recurso) que ainda não chegaram à fila de verificação. */
+  function oficinasParaVerificacao(oficinas) {
+    return (oficinas || []).filter(function (o) {
+      return o && !o.uuid && !o.deletada && o.aguardaEnvioVerificacao === true && o.idUnico &&
+        (o.tentativasVerificacao || 0) < MAX_TENTATIVAS_ENVIO;
+    });
+  }
+  /** resultado: 'enviada' | 'falhou' */
+  function registrarEnvioVerificacao(oficinas, idUnico, resultado, agora) {
+    return (oficinas || []).map(function (o) {
+      if (!o || o.idUnico !== idUnico) return o;
+      const c = Object.assign({}, o);
+      if (resultado === 'enviada') { c.aguardaEnvioVerificacao = false; c.enviadaVerificacaoEm = agora || agoraISO(); }
+      else c.tentativasVerificacao = (o.tentativasVerificacao || 0) + 1;
+      return c;
+    });
+  }
 
   /* ------------------------------------------------------------ snapshots */
   function criarSnapshotParada(of, agora) {
@@ -255,6 +301,7 @@
     opts = opts || {}; ctx = ctx || {};
     const pendentes = ctx.pendentes || {};
     const exclusoes = Object.assign({}, ctx.exclusoesLocais || {});
+    const excluidasOficialmente = new Set((ctx.excluidasOficialmente || []).map(String));
     const agora = opts.agora || agoraISO();
     const prevAll = Array.isArray(estado.oficinas) ? estado.oficinas : [];
     const avisos = [];
@@ -265,25 +312,25 @@
     });
 
     const prevOficiais = prevAll.filter(ehOficial);
-    if (!nuvem.length && prevOficiais.length) {
-      avisos.push({ tipo: 'catalogo_vazio_ignorado' });
-      return { estado: Object.assign({}, estado, { oficinas: clonar(prevAll), rotas: rotas }), exclusoesLocais: exclusoes, mudou: false, avisos: avisos, removidasOficialmente: [] };
-    }
-
     const prevPorUuid = new Map();
     prevOficiais.forEach(function (o) { prevPorUuid.set(String(o.uuid), o); });
     const uuidsNuvem = new Set(nuvem.map(function (o) { return String(o.uuid); }));
 
-    // Locais: sem UUID. (origem 'oficial' sem UUID não é confiável → trata como local)
-    const locais = prevAll.filter(function (o) { return !ehOficial(o); }).map(function (o) {
+    // Locais: sem UUID. Uma local cujo idUnico coincide com um documento oficial FOI publicada/aprovada:
+    // ela é ADOTADA pelo registro oficial (mesmo ID local → rotas intactas), sem duplicar.
+    const locaisTodas = prevAll.filter(function (o) { return !ehOficial(o); }).map(function (o) {
       const c = clonar(o); c.origem = 'local'; return c;
     });
+    const adotadas = new Map();      // uuid oficial → local adotada
+    locaisTodas.forEach(function (o) {
+      if (o.idUnico && uuidsNuvem.has(String(o.idUnico)) && !prevPorUuid.has(String(o.idUnico))) adotadas.set(String(o.idUnico), o);
+    });
+    const locais = locaisTodas.filter(function (o) { return !(o.idUnico && adotadas.get(String(o.idUnico)) === o); });
 
-    // IDs em uso: locais primeiro; depois oficiais já conhecidos (estáveis); depois novos.
     const usados = new Set();
     locais.forEach(function (o) { if (o.id != null) usados.add(String(o.id)); });
     nuvem.forEach(function (c) {
-      const prev = prevPorUuid.get(String(c.uuid));
+      const prev = prevPorUuid.get(String(c.uuid)) || adotadas.get(String(c.uuid));
       if (prev && prev.id != null) { c._idFinal = prev.id; usados.add(String(prev.id)); }
     });
     nuvem.forEach(function (c) {
@@ -297,7 +344,7 @@
     });
 
     const finais = nuvem.map(function (c) {
-      const prev = prevPorUuid.get(String(c.uuid));
+      const prev = prevPorUuid.get(String(c.uuid)) || adotadas.get(String(c.uuid));
       const o = Object.assign({}, c, { id: c._idFinal });
       delete o._idFinal;
       if (prev) {
@@ -318,22 +365,26 @@
       return o;
     });
 
-    // Oficiais que sumiram da nuvem = excluídas oficialmente → preserva snapshot nas rotas
-    const removidas = [];
+    // NUNCA apaga por "ausência" na consulta (resposta parcial/cache não pode destruir dados locais).
+    // Só remove a cópia oficial local quando o servidor registrou a EXCLUSÃO OFICIAL (lápide) daquele UUID;
+    // mesmo assim o snapshot é preservado nas rotas.
+    const removidas = []; const mantidas = [];
     prevOficiais.forEach(function (o) {
-      if (!uuidsNuvem.has(String(o.uuid))) {
+      if (uuidsNuvem.has(String(o.uuid))) return;
+      if (excluidasOficialmente.has(String(o.uuid))) {
         rotas = preservarSnapshotNasRotas(rotas, o, agora);
         removidas.push({ uuid: o.uuid, nome: o.nome });
-      }
+      } else mantidas.push(clonar(o));
     });
 
-    const oficinas = finais.concat(locais);
+    const oficinas = finais.concat(mantidas, locais);
     const mudou = assinaturaLista(prevAll) !== assinaturaLista(oficinas);
     const maxId = maxIdNumerico(oficinas);
     const proximoIdOficina = Math.max(estado.proximoIdOficina || 1, maxId + 1);
     return {
       estado: Object.assign({}, estado, { oficinas: oficinas, rotas: rotas, proximoIdOficina: proximoIdOficina }),
-      exclusoesLocais: exclusoes, mudou: mudou, avisos: avisos, removidasOficialmente: removidas
+      exclusoesLocais: exclusoes, mudou: mudou, avisos: avisos, removidasOficialmente: removidas,
+      adotadas: Array.from(adotadas.keys())
     };
   }
 
@@ -653,6 +704,7 @@
     const porUuid = new Map(); const porConteudo = new Map();
     function indexar(o) {
       if (o.uuid) porUuid.set(String(o.uuid), o);
+      if (o.idUnico) porUuid.set(String(o.idUnico), o);      // mesma oficina em outro aparelho / já publicada
       const k = chaveConteudo(o); if (!porConteudo.has(k)) porConteudo.set(k, []); porConteudo.get(k).push(o);
     }
     oficinas.forEach(indexar);
@@ -673,7 +725,8 @@
 
     imp.forEach(function (o, i) {
       let existente = null;
-      if (o.uuid && porUuid.has(String(o.uuid))) { existente = porUuid.get(String(o.uuid)); rel.duplicadasPorUuid++; }
+      const chaveUnica = [o.uuid, o.idUnico].filter(Boolean).find(function (k) { return porUuid.has(String(k)); });
+      if (chaveUnica) { existente = porUuid.get(String(chaveUnica)); rel.duplicadasPorUuid++; }
       else if (!o.uuid) {
         const k = chaveConteudo(o); const cands = porConteudo.get(k) || [];
         if (cands.length === 1 && conteudoForte(o)) {
@@ -773,7 +826,7 @@
         });
       } else if (!o.uuid && o.origem === 'local') {
         ops.push(Object.assign({
-          _operacao: 'criar', opId: gId(), localId: o.id,
+          _operacao: 'criar', opId: gId(), localId: o.id, oficialId: o.idUnico || null,
           idNumerico: typeof o.id === 'number' ? o.id : null
         }, extrairCampos(o)));
       }
@@ -827,6 +880,8 @@
 
   return {
     APP_VERSION: APP_VERSION, BACKUP_VERSION: BACKUP_VERSION, CAMPOS_EDITAVEIS: CAMPOS_EDITAVEIS, ROTULOS_CAMPOS: ROTULOS_CAMPOS,
+    garantirIdsUnicos: garantirIdsUnicos, montarPendenteEnvio: montarPendenteEnvio, oficinasParaVerificacao: oficinasParaVerificacao,
+    registrarEnvioVerificacao: registrarEnvioVerificacao, MAX_TENTATIVAS_ENVIO: MAX_TENTATIVAS_ENVIO,
     clonar: clonar, gerarId: gerarId, normTexto: normTexto, chaveConteudo: chaveConteudo,
     normalizarOficina: normalizarOficina, ehOficial: ehOficial,
     criarSnapshotParada: criarSnapshotParada, preservarSnapshotNasRotas: preservarSnapshotNasRotas,

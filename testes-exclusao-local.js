@@ -13,7 +13,7 @@ const vazio = () => ({ oficinas: [], rotas: [], proximoIdOficina: 1, proximoIdRo
 function dispositivo(storage) {
   const svc = carregarLocalStorageService(storage);
   const d = { svc, estado: vazio(),
-    sync(lista) { const a = svc.lerAuxiliares(); const r = Core.aplicarCatalogoOficial(d.estado, lista, { pendentes: a.pendentes, exclusoesLocais: a.exclusoesLocais }); d.estado = r.estado; svc.salvarExclusoes(r.exclusoesLocais); return r; },
+    sync(lista, excluidas) { const a = svc.lerAuxiliares(); const r = Core.aplicarCatalogoOficial(d.estado, lista, { pendentes: a.pendentes, exclusoesLocais: a.exclusoesLocais, excluidasOficialmente: excluidas || [] }); d.estado = r.estado; svc.salvarExclusoes(r.exclusoesLocais); return r; },
     salvar() { svc.salvarEstado(d.estado); },
     reiniciar() { const e = svc.carregarEstado(); d.estado = Object.assign(vazio(), e); },
     visiveis() { return d.estado.oficinas.filter((o) => !o.deletada).map((o) => o.uuid || o.nome); }
@@ -93,10 +93,12 @@ function dispositivo(storage) {
     assert.deepStrictEqual(r.estado.rotas[0].oficinaIds, [5, 6]);
   });
 
-  await t('E9 oficina excluída OFICIALMENTE por outro admin some do catálogo local, mas a rota mantém o snapshot', () => {
+  await t('E9 oficina excluída OFICIALMENTE (lápide) some do catálogo local, mas a rota mantém o snapshot; ausência SEM lápide não apaga', () => {
     const d3 = dispositivo(new FakeStorage()); d3.sync(nuvem());
     d3.estado.rotas = [{ id: 1, nome: 'R', oficinaIds: [5, 6], paradasSnapshot: [], enderecosExtras: [] }];
-    const r = d3.sync([nuvem()[1]]);                             // U1 desapareceu da nuvem
+    d3.sync([nuvem()[1]]);                                        // U1 ausente da resposta, SEM lápide → NÃO apaga
+    assert.ok(d3.estado.oficinas.some((o) => o.uuid === U1), 'ausência não apaga');
+    const r = d3.sync([nuvem()[1]], [U1]);                        // lápide oficial de U1 → remove (com snapshot)
     assert.ok(!d3.estado.oficinas.some((o) => o.uuid === U1));
     assert.strictEqual(r.removidasOficialmente[0].uuid, U1);
     assert.strictEqual(d3.estado.rotas[0].paradasSnapshot.find((s) => s.uuid === U1).nome, 'Oficial 1');
@@ -116,7 +118,7 @@ function dispositivo(storage) {
     assert.ok(!d4.visiveis().includes(U2)); assert.ok(d4.svc.carregarExclusoes()[U2].migrada);
   });
 
-  await t('E12 sincronização preserva oficinas locais, pendências, fotos locais e ignora catálogo vazio suspeito', () => {
+  await t('E12 sincronização preserva oficinas locais, pendências, fotos locais e e uma resposta vazia não apaga nada', () => {
     const d5 = dispositivo(new FakeStorage()); d5.sync(nuvem());
     d5.estado.oficinas.push(Core.normalizarOficina({ id: 50, nome: 'Local X', origem: 'local' }));
     d5.estado.oficinas.find((o) => o.uuid === U1).fotoDataUrl = 'data:foto';
@@ -126,8 +128,8 @@ function dispositivo(storage) {
     assert.ok(d5.estado.oficinas.some((o) => o.nome === 'Local X'));
     const o = d5.estado.oficinas.find((x) => x.uuid === U1);
     assert.strictEqual(o.fotoDataUrl, 'data:foto'); assert.strictEqual(o.nome, 'Editada'); assert.strictEqual(o.origem, 'pendente');
-    const v = d5.sync([]);                                                 // resposta vazia suspeita
-    assert.ok(v.avisos.some((a) => a.tipo === 'catalogo_vazio_ignorado')); assert.ok(d5.estado.oficinas.some((x) => x.uuid === U1));
+    d5.sync([]);                                                           // resposta vazia/parcial NUNCA apaga cópias locais
+    assert.ok(d5.estado.oficinas.some((x) => x.uuid === U1) && d5.estado.oficinas.some((x) => x.nome === 'Local X'));
   });
 
   await t('E13 ID oficial colidindo com ID local → oficial usa UUID, local e suas rotas ficam intactos', () => {

@@ -176,7 +176,7 @@ function normalizarOficina(o){
 function aplicarDados(dados){
   if(!dados || typeof dados !== 'object') return false;
   const listaOf = Array.isArray(dados.oficinas) ? dados.oficinas : [];
-  oficinas = listaOf.map(normalizarOficina).filter(Boolean);
+  oficinas = EquipecasCore.garantirIdsUnicos(listaOf.map(normalizarOficina).filter(Boolean)).oficinas;
   rotas = Array.isArray(dados.rotas) ? dados.rotas : [];
   const maiorIdOficina = oficinas.reduce((m,o)=>Math.max(m, o.id||0), 0);
   const maiorIdRota = rotas.reduce((m,r)=>Math.max(m, r.id||0), 0);
@@ -189,7 +189,7 @@ function aplicarDados(dados){
 /** Publica SOMENTE o cadastro de oficinas na nuvem (nunca rotas).
  *  Rotas são privadas por dispositivo. Só chamar após senha administrativa validada no servidor. */
 function publicarOficinasNaNuvem(mostrarFeedback){
-  /* Migrado: publicação oficial agora exige senha e passa pelas Cloud Functions.
+  /* Publicação oficial: senha operacional + login do administrador (Firebase Auth) + regras do Firestore.
      Chamadas automáticas/silenciosas NÃO publicam mais na nuvem.
      Use o painel admin → Publicar no Firebase. */
   if(mostrarFeedback){
@@ -256,7 +256,8 @@ function carregarEstado(){
 /* Estado em memória <-> objeto do core */
 function _estadoAtual(){ return { oficinas, rotas, proximoIdOficina, proximoIdRota }; }
 function _aplicarEstado(e){
-  oficinas = e.oficinas; rotas = e.rotas;
+  oficinas = EquipecasCore.garantirIdsUnicos(e.oficinas).oficinas;   // toda oficina local tem idUnico estável
+  rotas = e.rotas;
   proximoIdOficina = e.proximoIdOficina; proximoIdRota = e.proximoIdRota;
 }
 function _auxLocal(){
@@ -280,7 +281,7 @@ function aplicarOficinasDaNuvem(dados){
   if(_syncBloqueada){ _catalogoAdiado = dados.oficinas; return false; }
   const aux = _auxLocal();
   const r = EquipecasCore.aplicarCatalogoOficial(_estadoAtual(), dados.oficinas,
-    { pendentes: aux.pendentes, exclusoesLocais: aux.exclusoesLocais });
+    { pendentes: aux.pendentes, exclusoesLocais: aux.exclusoesLocais, excluidasOficialmente: dados.excluidas || [] });
   _catalogoNuvem = new Map(dados.oficinas.map(function(o){ return [String(o.uuid || o.id), o]; }));
   _aplicarEstado(r.estado);
   if(window.LocalStorageService && JSON.stringify(r.exclusoesLocais) !== JSON.stringify(aux.exclusoesLocais)){
@@ -299,10 +300,10 @@ function restaurarDaNuvem(){
     console.warn('[Firebase] Service não carregado.');
     return Promise.resolve(false);
   }
-  return FirebaseService.carregarOficinasOficiais()
-    .then(function(lista){
-      if (!Array.isArray(lista)) return false;
-      const mudou = aplicarOficinasDaNuvem({ oficinas: lista });
+  return FirebaseService.carregarCatalogo()
+    .then(function(cat){
+      if (!cat || !Array.isArray(cat.oficinas)) return false;
+      const mudou = aplicarOficinasDaNuvem({ oficinas: cat.oficinas, excluidas: cat.excluidas });
       if (mudou) {
         salvarEstado();
         console.log('Oficinas atualizadas pelo Firebase (rotas locais preservadas).');
@@ -2360,6 +2361,8 @@ function salvarOficina(){
     oficinaFormAtualId = proximoIdOficina++;
     oficinas.push({
       id: oficinaFormAtualId,
+      idUnico: EquipecasCore.gerarId(),        // identificação única (vira o ID oficial se for aprovada/publicada)
+      aguardaEnvioVerificacao: true,           // vai para a fila de verificação do administrador (sem senha)
       fotoDataUrl: null,
       deletada: false,
       telefone: null,
@@ -2372,8 +2375,9 @@ function salvarOficina(){
   document.getElementById('ofFeedback').textContent = 'Oficina salva localmente.';
   salvarEstado();
   recalcularOrdemPorDistancia();
-  mostrarToast('Oficina salva neste aparelho (não publicada no catálogo oficial).','sucesso');
+  mostrarToast('Oficina salva neste aparelho (enviada ao administrador para verificação).','sucesso');
   voltar();
+  enviarFilaVerificacao();
 }
 
 /* =========================================================================
@@ -2474,7 +2478,7 @@ function validarSenhaModoUI(){
 }
 
 /* SENHA_ADMIN removida do frontend.
-   A validação real ocorre nas Cloud Functions (ADMIN_PASSWORD no servidor).
+   A senha operacional (3003) é só uma trava de interface; quem autoriza as gravações é o Firestore (regras + login do admin).
    O modal ainda coleta a senha digitada e a envia apenas na chamada administrativa. */
 const SENHA_ADMIN = null; // não usar no cliente
 let _arquivoRestaurarDados = null;
@@ -2502,7 +2506,7 @@ function fecharModalSenha(){
 }
 function validarSenhaAdmin(){
   // Delega ao AdminService: a senha digitada é passada ao callback
-  // e validada de fato apenas no servidor (Cloud Functions).
+  // e a autorização real é do Firestore (regras + Firebase Authentication).
   if (window.AdminService && typeof AdminService.validarSenhaAdmin === 'function') {
     return AdminService.validarSenhaAdmin();
   }
@@ -2721,20 +2725,20 @@ async function lerErroJsonBin(res){
 
 /** Testa a conexão com a Firebase (chave + Bin ID) e mostra o resultado direto na tela,
  *  sem precisar abrir o console do navegador. */
-/** Traduz erros do Firebase/Functions em texto claro, com o que fazer. */
+/** Traduz erros do Firebase em texto claro, com o que fazer. */
 function explicarErroFirebase(err){
-  const codigo = String((err && err.code) || '').replace('functions/','').replace('firestore/','');
+  const codigo = String((err && err.code) || '').replace('functions/','').replace('firestore/','').replace('auth/','');
   const msg = (err && err.message) ? String(err.message) : String(err || 'erro desconhecido');
   const dicas = {
-    'permission-denied': 'A senha administrativa está incorreta (ou, na leitura, as regras do Firestore negam leitura).',
-    'not-found': 'A Cloud Function não está implantada com este nome/região (southamerica-east1). Reimplante as Functions.',
-    'unauthenticated': 'Requisição sem autenticação aceita. Confira as regras e a função.',
-    'resource-exhausted': 'Muitas tentativas de senha incorretas. Aguarde ~15 minutos.',
-    'deadline-exceeded': 'A função demorou demais (tempo esgotado). Tente publicar de novo; as oficinas já gravadas não duplicam.',
+    'permission-denied': 'O Firestore RECUSOU a operação. Causas comuns: você não está logado como administrador, a conta não é a do administrador nas regras (confira o UID em regras.txt e publique as regras), ou as regras não foram publicadas.',
+    'unauthenticated': 'Faça login como administrador (e-mail e senha do Firebase Authentication).',
+    'resource-exhausted': 'A cota gratuita diária do Firebase foi atingida (renova no dia seguinte) ou há requisições demais. O app continua funcionando com os dados locais.',
+    'deadline-exceeded': 'A operação demorou demais (tempo esgotado). Tente de novo; oficinas já gravadas não duplicam.',
     'unavailable': 'Sem conexão com o servidor do Firebase agora. Verifique a internet/bloqueadores e tente de novo.',
-    'internal': 'Erro interno ou função fora do ar/CORS. Veja Firebase Console → Functions → Logs.',
+    'failed-precondition': 'Operação recusada pelo servidor (veja a mensagem; pode faltar um índice).',
     'invalid-argument': 'O servidor recusou os dados enviados (veja a mensagem).',
-    'failed-precondition': 'Operação recusada pelo servidor (veja a mensagem; pode faltar um índice/configuração).'
+    'cancelado': 'Login do administrador cancelado.',
+    'not-found': 'Registro não encontrado (talvez já processado por outro dispositivo).'
   };
   return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '');
 }
@@ -2751,23 +2755,25 @@ function testarConexaoNuvem(){
   }
   mostrarToast('Diagnosticando a nuvem...', '');
   FirebaseService.diagnosticar().then(function(r){
-    const L = r.leitura || {}, F = r.funcao || {};
+    const L = r.leitura || {}, A = r.admin || {};
     let txt = 'DIAGNÓSTICO DA NUVEM\n\n';
     txt += '1) Configuração: ' + (r.configurado ? 'OK' : 'INCOMPLETA (firebase-config.js)') + '\n';
     txt += '2) Leitura do catálogo (servidor): ' + (L.ok ? 'OK — ' + L.quantidade + ' oficina(s) no Firebase' : 'FALHOU — ' + explicarErroFirebase({ code: L.codigo, message: L.mensagem })) + '\n';
-    txt += '3) Função de publicação: ' +
-      (F.estado === 'implantada' ? 'OK — implantada e respondendo' :
-       F.estado === 'nao_testada' ? 'não testada' :
-       'PROBLEMA — ' + explicarErroFirebase({ code: F.codigo, message: F.mensagem })) + '\n';
-    if (L.ok && L.quantidade === 0) txt += '\nO Firebase está VAZIO: nenhuma oficina foi publicada ainda (ou a publicação falhou).';
-    if (L.ok && F.estado === 'implantada' && L.quantidade > 0) txt += '\nTudo certo: outros aparelhos devem receber essas oficinas sozinhos.';
+    txt += '3) Administrador: ' +
+      (A.estado === 'admin_ok' ? 'OK — logado como ' + A.email + ' e com permissão' :
+       A.estado === 'nao_logado' ? 'não logado neste aparelho (o login é pedido ao publicar/aprovar)' :
+       A.estado === 'conta_sem_permissao' ? 'PROBLEMA — logado como ' + A.email + ', mas o Firestore recusa: esta conta não é a administradora nas regras (confira o UID em regras.txt e publique as regras)' :
+       A.estado === 'nao_testado' ? 'não testado' :
+       'PROBLEMA — ' + explicarErroFirebase({ code: A.codigo, message: A.mensagem })) + '\n';
+    if (L.ok && L.quantidade === 0) txt += '\nO Firebase está VAZIO: nenhuma oficina foi publicada ainda.';
     alert(txt);
-    mostrarToast(L.ok && F.estado === 'implantada' ? 'Nuvem OK.' : '⚠ Há problema na nuvem (veja o aviso).', L.ok && F.estado === 'implantada' ? 'sucesso' : 'erro');
+    const ok = L.ok && (A.estado === 'admin_ok' || A.estado === 'nao_logado');
+    mostrarToast(ok ? 'Nuvem OK.' : '⚠ Há problema na nuvem (veja o aviso).', ok ? 'sucesso' : 'erro');
   });
 }
 
 function gerarPublicarBackupOficial(){
-  /* Gera download local completo + opcionalmente backup oficial via Cloud Function. */
+  /* Gera download local completo + opcionalmente backup oficial (leitura pública do catálogo). */
   /* Backup LOCAL COMPLETO e versionado: oficinas, fotos, rotas, snapshots, contadores,
      alterações pendentes (com versão-base), exclusões locais e metadados. */
   const payload = EquipecasCore.criarBackupCompleto(_estadoAtual(), _auxLocal());
@@ -2788,7 +2794,7 @@ function gerarPublicarBackupOficial(){
     mostrarToast('⚠ Não foi possível gerar o arquivo de download.','erro');
   }
 
-  // Backup oficial (somente oficinas) exige senha → Cloud Function
+  // Backup oficial (somente oficinas) exige a senha operacional 3003
   exigirSenhaAdmin(function(senha){
     if (!window.AdminService) {
       mostrarToast('AdminService indisponível.','erro');
@@ -3060,8 +3066,8 @@ setTimeout(()=>{
     FirebaseService.init();
     // Listener em tempo real (opcional; se falhar, restauraDaNuvem já cobre)
     try {
-      FirebaseService.observarOficinasOficiais(function(lista){
-        const mudou = aplicarOficinasDaNuvem({ oficinas: lista });
+      FirebaseService.observarOficinasOficiais(function(lista, excluidas){
+        const mudou = aplicarOficinasDaNuvem({ oficinas: lista, excluidas: excluidas });
         if (mudou) {
           salvarEstado();
           recalcularOrdemPorDistancia();
@@ -3071,10 +3077,51 @@ setTimeout(()=>{
     } catch(e) {
       console.warn('Listener Firebase:', e);
     }
+    setTimeout(enviarFilaVerificacao, 2000);
+    window.addEventListener('online', function(){ setTimeout(enviarFilaVerificacao, 1000); });
   }
 })();
 
-/** Publica oficinas locais/pendentes selecionadas no catálogo oficial (admin). */
+/* ---------- Fila de verificação: oficinas cadastradas aqui → coleção `oficinas_pendentes` ---------- */
+let _filaVerificacaoEmAndamento = false;
+
+function _idDispositivo(){
+  try{
+    let id = localStorage.getItem('equipecas_dispositivo_id_v1');
+    if(!id){ id = EquipecasCore.gerarId(); localStorage.setItem('equipecas_dispositivo_id_v1', id); }
+    return id;
+  }catch(_){ return null; }
+}
+
+/**
+ * Envia (sem senha, sem login) as oficinas criadas neste aparelho que ainda não chegaram à fila do
+ * administrador. NÃO envia oficinas antigas/importadas (só as marcadas ao cadastrar) e NUNCA publica
+ * no catálogo oficial. Se estiver offline, tenta de novo na próxima abertura/quando voltar a conexão.
+ */
+function enviarFilaVerificacao(){
+  if(_filaVerificacaoEmAndamento || !window.FirebaseService || !FirebaseService.enviarPendente) return Promise.resolve();
+  if(FirebaseService.ehAdminLogado && FirebaseService.ehAdminLogado()) return Promise.resolve();   // admin publica direto
+  const itens = EquipecasCore.oficinasParaVerificacao(oficinas);
+  if(!itens.length) return Promise.resolve();
+  _filaVerificacaoEmAndamento = true;
+  const dev = _idDispositivo();
+  return itens.reduce(function(p, of){
+    return p.then(function(){
+      return FirebaseService.enviarPendente(EquipecasCore.montarPendenteEnvio(of, { dispositivo: dev }))
+        .then(function(r){
+          if(r.estado === 'timeout') return;                       // offline/lento: tenta depois, sem gastar tentativa
+          oficinas = EquipecasCore.registrarEnvioVerificacao(oficinas, of.idUnico, 'enviada');
+        })
+        .catch(function(err){
+          console.warn('[Verificação] envio falhou:', err && err.message);
+          oficinas = EquipecasCore.registrarEnvioVerificacao(oficinas, of.idUnico, 'falhou');
+        });
+    });
+  }, Promise.resolve()).then(function(){ salvarEstado(); _filaVerificacaoEmAndamento = false; },
+                             function(){ _filaVerificacaoEmAndamento = false; });
+}
+
+/** Publica oficinas locais/pendentes no catálogo oficial (admin). */
 function publicarSelecionadasNoFirebase(){
   if(!window.AdminService){ mostrarToast('AdminService indisponível.','erro'); return; }
   const aux0 = _auxLocal();
@@ -3085,33 +3132,41 @@ function publicarSelecionadasNoFirebase(){
   }
   const nUp = prep0.ops.filter(function(o){ return o._operacao === 'atualizar'; }).length;
   if(!confirm('Publicar no catálogo OFICIAL (visível a todos os motoristas)?\n\n' +
-    (prep0.ops.length - nUp) + ' oficina(s) nova(s) e ' + nUp + ' alteração(ões) de oficina oficial.\n' +
-    'Alterações baseadas em versão antiga serão REJEITADAS pelo servidor (nada é sobrescrito).')) return;
-  exigirSenhaAdmin(function(senha){
+    (prep0.ops.length - nUp) + ' oficina(s) nova(s) e ' + nUp + ' alteração(ões) de oficina oficial.\n\n' +
+    'Mesclagem: oficinas que JÁ EXISTEM no Firebase são ignoradas (sem duplicar, sem sobrescrever) e nada é apagado.')) return;
+  exigirSenhaAdmin(function(){
     // opIds de pendências legadas são gravados ANTES do envio
     const prep = EquipecasCore.prepararPublicacao(oficinas, _auxLocal().pendentes);
     LocalStorageService.salvarPendentes(prep.pendentes);
     mostrarToast('Publicando no Firebase...','');
-    AdminService.publicarComSenha(senha, prep.ops)
+    let ultimoPct = -1;
+    AdminService.publicarComSenha(null, prep.ops, { onProgress: function(feitas, total){
+      const pct = Math.floor(feitas * 100 / total);
+      if(pct >= ultimoPct + 25){ ultimoPct = pct; mostrarToast('Publicando... ' + pct + '%',''); }
+    }})
       .then(function(res){
         const r = EquipecasCore.aplicarResultadoPublicacao(_estadoAtual(), _auxLocal().pendentes, res);
         _aplicarEstado(r.estado);
         LocalStorageService.salvarPendentes(r.pendentes);   // só remove pendências cujo opId foi aceito
         salvarEstado();
-        let msg = 'Publicação: ' + (res.adicionadas || 0) + ' nova(s)';
-        if (res.atualizadas) msg += ', ' + res.atualizadas + ' atualizada(s)';
-        if (res.duplicatas) msg += ', ' + res.duplicatas + ' possível(is) duplicata(s) (revisar)';
-        if (res.conflitos) msg += ', ' + res.conflitos + ' CONFLITO(S) — nada foi sobrescrito';
-        mostrarToast(msg, res.conflitos ? 'erro' : 'sucesso');
-        _resumoPub = { msg: msg, res: res };
+        _resumoPub = { res: res };
         if(r.conflitos.length) abrirModalConflitos(r.conflitos);
-        // VERIFICAÇÃO: relê o catálogo direto do servidor para provar que gravou
-        return FirebaseService.carregarOficinasOficiais().then(function(lista){
-          aplicarOficinasDaNuvem({ oficinas: lista }); salvarEstado();
-          const fim = msg + '.\n\nVerificação: o catálogo oficial no Firebase agora tem ' + lista.length + ' oficina(s).' +
-            ((res.duplicatas || 0) ? '\n\n' + res.duplicatas + ' oficina(s) parecem duplicadas de outras já existentes e NÃO foram enviadas.' : '');
+        // VERIFICAÇÃO: relê o catálogo direto do servidor para provar o que foi gravado
+        return FirebaseService.carregarCatalogo().then(function(cat){
+          aplicarOficinasDaNuvem({ oficinas: cat.oficinas, excluidas: cat.excluidas }); salvarEstado();
+          let fim = (res.erros ? '⚠ Publicação concluída COM ERROS.' : '✓ Publicação concluída.') + '\n\n' +
+            'Adicionadas: ' + (res.adicionadas || 0) + '\n' +
+            'Ignoradas (já existiam / parecidas): ' + (res.ignoradas || 0) + '\n' +
+            (res.atualizadas ? 'Atualizadas: ' + res.atualizadas + '\n' : '') +
+            (res.conflitos ? 'Conflitos de edição (nada sobrescrito): ' + res.conflitos + '\n' : '') +
+            'Erros: ' + (res.erros || 0) + '\n\n' +
+            'Verificação: o catálogo oficial agora tem ' + cat.oficinas.length + ' oficina(s).';
+          if(res.erros && res.detalheErros && res.detalheErros[0]){
+            fim += '\n\nPrimeiro erro: ' + explicarErroFirebase({ code: res.detalheErros[0].codigo, message: res.detalheErros[0].mensagem });
+          }
           registrarUltimaPublicacao(fim.replace(/\n+/g,' '));
-          alert('✓ ' + fim);
+          alert(fim);
+          mostrarToast(res.erros ? '⚠ Publicação com erros' : 'Publicação concluída', res.erros ? 'erro' : 'sucesso');
         });
       })
       .then(function(){
@@ -3119,12 +3174,124 @@ function publicarSelecionadasNoFirebase(){
         rerenderizarAposSincronizarNuvem();
       })
       .catch(function(err){
+        if(err && err.code === 'cancelado'){ mostrarToast('Publicação cancelada (sem login do administrador).','erro'); return; }
         console.error('Publicação falhou:', err);
         const t = explicarErroFirebase(err);
         registrarUltimaPublicacao('FALHOU: ' + t.replace(/\n+/g,' '));
         alert('✗ A publicação NÃO foi concluída.\n\n' + t + '\n\nNada foi apagado deste aparelho. Use “Testar conexão” para diagnosticar.');
       });
   });
+}
+
+
+/* ---------- Oficinas salvas em outros dispositivos para verificação (admin) ---------- */
+let _pendentesVerificacao = [];
+
+function abrirPendentesVerificacao(){
+  exigirSenhaAdmin(function(){
+    document.getElementById('modalPendentes').classList.remove('oculto');
+    carregarPendentesVerificacao();
+  });
+}
+function fecharPendentesVerificacao(){
+  document.getElementById('modalPendentes').classList.add('oculto');
+}
+
+function carregarPendentesVerificacao(){
+  const box = document.getElementById('listaPendentes');
+  box.innerHTML = '<div class="legenda">Carregando...</div>';
+  AdminService.listarPendentesAdmin()
+    .then(function(lista){ _pendentesVerificacao = lista; renderPendentesVerificacao(); })
+    .catch(function(err){
+      if(err && err.code === 'cancelado'){ fecharPendentesVerificacao(); return; }
+      box.innerHTML = '<div class="legenda" style="color:var(--perigo);">Não foi possível carregar a fila.</div>';
+      alert('✗ Não foi possível carregar as oficinas para verificação.\n\n' + explicarErroFirebase(err));
+    });
+}
+
+function renderPendentesVerificacao(){
+  const box = document.getElementById('listaPendentes');
+  const cnt = document.getElementById('contadorPendentes');
+  if(cnt) cnt.textContent = _pendentesVerificacao.length ? _pendentesVerificacao.length + ' aguardando verificação' : '';
+  if(!_pendentesVerificacao.length){
+    box.innerHTML = '<div class="legenda">Nenhuma oficina aguardando verificação.</div>';
+    return;
+  }
+  box.innerHTML = '';
+  _pendentesVerificacao.forEach(function(p, i){
+    const quando = p.enviadoEm && p.enviadoEm.toDate ? p.enviadoEm.toDate().toLocaleString('pt-BR') : '';
+    const coords = (p.lat != null && p.lng != null) ? (Number(p.lat).toFixed(5) + ', ' + Number(p.lng).toFixed(5)) : 'sem coordenadas';
+    const linhas = [
+      ['Endereço', [p.endereco, p.cidade, p.estado].filter(Boolean).join(' — ')],
+      ['Telefone', p.telefone], ['Coordenadas', coords],
+      ['Link do mapa', p.mapsLink], ['Marcada como verificada', p.verificada ? 'Sim' : 'Não'],
+      ['Dispositivo', p.dispositivo ? String(p.dispositivo).slice(0,8) : ''], ['Enviada em', quando]
+    ].filter(function(l){ return l[1]; }).map(function(l){
+      return '<div class="linha-pend"><span>' + escapeHtml(l[0]) + '</span><b>' + escapeHtml(String(l[1])) + '</b></div>';
+    }).join('');
+    const card = document.createElement('div');
+    card.className = 'card-conflito';
+    card.innerHTML =
+      '<div style="font-weight:700;font-size:16px;margin-bottom:6px;">' + escapeHtml(p.nome || '(sem nome)') + '</div>' + linhas +
+      '<div class="linha-btns" style="margin-top:10px;">' +
+        '<button class="btn pequeno" onclick="verPendenteNoMapa(' + i + ')">Ver no mapa</button>' +
+        '<button class="btn pequeno sucesso" onclick="aprovarPendenteUI(' + i + ')">Adicionar esta oficina</button>' +
+        '<button class="btn pequeno perigo" onclick="descartarPendenteUI(' + i + ')">Descartar</button>' +
+      '</div>';
+    box.appendChild(card);
+  });
+}
+
+function verPendenteNoMapa(i){
+  const p = _pendentesVerificacao[i]; if(!p) return;
+  const url = gerarLinkMapaOficina(p);          // mesmo gerador do botão de mapa das oficinas
+  if(!url){ mostrarToast('Esta oficina não tem localização (coordenadas, link ou endereço).','erro'); return; }
+  window.open(url, '_blank');
+}
+
+/** Aprovação INDIVIDUAL. Falha na publicação nunca tira a oficina da fila. */
+function aprovarPendenteUI(i, marcarSimilar){
+  const p = _pendentesVerificacao[i]; if(!p) return;
+  if(!marcarSimilar && !confirm('Adicionar "' + (p.nome || '') + '" ao catálogo OFICIAL (todos os motoristas)?\n\nConfira antes a localização no mapa.')) return;
+  AdminService.aprovarPendenteAdmin(p.id, { marcarSimilarComoCadastrada: !!marcarSimilar })
+    .then(function(r){
+      if(r.resultado === 'adicionada'){
+        mostrarToast('Oficina adicionada ao catálogo oficial.','sucesso');
+        _pendentesVerificacao.splice(i,1); renderPendentesVerificacao();
+        return restaurarDaNuvem().then(function(){ recalcularOrdemPorDistancia(); rerenderizarAposSincronizarNuvem(); });
+      }
+      if(r.resultado === 'ja_cadastrada' || r.resultado === 'ja_processada'){
+        alert('Esta oficina já está cadastrada no banco oficial. Nada foi duplicado; a pendência foi tirada da fila.');
+        _pendentesVerificacao.splice(i,1); renderPendentesVerificacao(); return;
+      }
+      if(r.resultado === 'similar'){
+        if(confirm('Já existe uma oficina PARECIDA no catálogo oficial (' + (r.tipo === 'telefone_similar' ? 'mesmo telefone' : 'mesmo nome/endereço') + ').\n\nNão foi adicionada para evitar duplicação.\n\nMarcar esta pendência como "já cadastrada" e tirá-la da fila?')){
+          aprovarPendenteUI(i, true);
+        }
+        return;
+      }
+      if(r.resultado === 'conflito'){
+        alert('Não foi possível adicionar: ' + (r.detalhe && r.detalhe.tipo === 'oficialmente_excluida' ? 'esta oficina foi EXCLUÍDA oficialmente antes.' : 'conflito no catálogo.') + '\n\nA oficina continua na fila.');
+        return;
+      }
+      alert('✗ A oficina NÃO foi adicionada e continua na fila.\n\n' + explicarErroFirebase({ code: r.erro && r.erro.codigo, message: r.erro && r.erro.mensagem }));
+    })
+    .catch(function(err){
+      if(err && err.code === 'cancelado') return;
+      alert('✗ A oficina NÃO foi adicionada e continua na fila.\n\n' + explicarErroFirebase(err));
+    });
+}
+
+function descartarPendenteUI(i){
+  const p = _pendentesVerificacao[i]; if(!p) return;
+  if(!confirm('Descartar "' + (p.nome || '') + '"? Ela sai da fila e NÃO entra no catálogo oficial.')) return;
+  AdminService.descartarPendenteAdmin(p.id)
+    .then(function(){ _pendentesVerificacao.splice(i,1); renderPendentesVerificacao(); mostrarToast('Pendência descartada.','sucesso'); })
+    .catch(function(err){ if(err && err.code === 'cancelado') return; alert('✗ Não foi possível descartar.\n\n' + explicarErroFirebase(err)); });
+}
+
+function sairDoAdminFirebase(){
+  AdminService.sairAdmin().then(function(){ mostrarToast('Você saiu da conta de administrador neste aparelho.','sucesso'); });
 }
 
 /* ---------- Conflitos de edição concorrente (revisão consciente) ---------- */
@@ -3215,7 +3382,7 @@ function resolverConflitoUI(i, acao){
   if(_conflitosAbertos.length) abrirModalConflitos(_conflitosAbertos); else fecharModalConflitos();
 }
 
-/** Exclusão oficial via Cloud Function. */
+/** Exclusão oficial (admin autenticado + regras do Firestore). */
 function excluirOficinaOficialmente(id){
   const of = oficinas.find(function(o){ return o.id === id || o.uuid === id || o.oficialId === id; });
   if (!of) return;

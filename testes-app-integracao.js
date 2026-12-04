@@ -22,7 +22,7 @@ function criarEl() {
 }
 
 function criarAmbiente(storage, nuvemRef) {
-  const els = new Map(); const blobs = []; const chamadas = { publicar: 0, excluirOficial: 0 };
+  const els = new Map(); const blobs = []; const chamadas = { publicar: 0, excluirOficial: 0, pendentes: [] };
   const ctx = {
     console: { log() {}, warn() {}, error() {}, info() {} }, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     localStorage: storage, navigator: { onLine: true, userAgent: 'node', geolocation: {}, clipboard: {} },
@@ -40,8 +40,15 @@ function criarAmbiente(storage, nuvemRef) {
     FirebaseService: {
       init: () => true, getStatus: () => ({ status: 'online' }), onStatusChange() {}, observarOficinasOficiais: () => () => {},
       carregarOficinasOficiais: async () => JSON.parse(JSON.stringify(nuvemRef.lista)),
-      publicarOficinas: async () => { chamadas.publicar++; return { ok: true }; },
-      excluirOficinaOficial: async () => { chamadas.excluirOficial++; return { ok: true }; }
+      carregarExcluidas: async () => JSON.parse(JSON.stringify(nuvemRef.excluidas || [])),
+      carregarCatalogo: async () => ({ oficinas: JSON.parse(JSON.stringify(nuvemRef.lista)), excluidas: JSON.parse(JSON.stringify(nuvemRef.excluidas || [])) }),
+      // administrador já logado (a camada de login é testada em testes-pendentes.js)
+      aguardarAuth: async () => ({ uid: 'u', email: 'admin@teste.com' }), ehAdminLogado: () => nuvemRef.adminLogado !== false,
+      usuarioAtual: () => ({ uid: 'u', email: 'admin@teste.com' }), loginAdmin: async () => ({ uid: 'u' }), logoutAdmin: async () => {},
+      publicarOficinas: async () => { chamadas.publicar++; return { ok: true, adicionadas: 0, atualizadas: 0, duplicatas: 0, ignoradas: 0, conflitos: 0, erros: 0, detalheAdicionadas: [], detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [], detalheErros: [] }; },
+      excluirOficinaOficial: async () => { chamadas.excluirOficial++; return { ok: true }; },
+      enviarPendente: async (p) => { chamadas.pendentes = (chamadas.pendentes || []).concat([p]); return { estado: 'enviada' }; },
+      listarPendentes: async () => [], aprovarPendente: async () => ({}), descartarPendente: async () => ({}), gerarBackupOficial: async () => ({ oficinas: [] })
     },
     EQUIPECAS_MODO_DEMO: false
   };
@@ -136,9 +143,9 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
 
   await t('A8 publicarSelecionadasNoFirebase (real): envia versaoBase + base + opId; conflito mantém pendência', async () => {
     let enviado = null;
-    A.ctx.FirebaseService.publicarOficinas = async (senha, ops) => { enviado = ops; return { ok: true, adicionadas: 0, atualizadas: 0, duplicatas: 0, conflitos: 1, ignoradas: 0, detalheAdicionadas: [], detalheAtualizadas: [], detalheDuplicatas: [],
+    A.ctx.FirebaseService.publicarOficinas = async (ops) => { enviado = ops; return { ok: true, adicionadas: 0, atualizadas: 0, duplicatas: 0, conflitos: 1, ignoradas: 0, erros: 0, detalheAdicionadas: [], detalheAtualizadas: [], detalheDuplicatas: [],
       detalheConflitos: [{ tipo: 'versao_divergente', id: U1, opId: ops[0].opId, versaoBase: 4, versaoAtual: 5, atual: { nome: 'Outro nome', telefone: '1' }, pendente: ops[0].dados, base: ops[0].base, camposAlteradosPorOutro: ['nome'], camposConflitantes: ['nome'] }] }; };
-    A.ctx.exigirSenhaAdmin = (cb) => cb('senha-teste'); A.ev('exigirSenhaAdmin = window.exigirSenhaAdmin');
+    A.ctx.exigirSenhaAdmin = (cb) => cb('3003'); A.ev('exigirSenhaAdmin = window.exigirSenhaAdmin');
     A.ev('publicarSelecionadasNoFirebase()'); await esperar(80);
     assert.ok(enviado, 'publicou'); const op = enviado.find((o) => o._operacao === 'atualizar');
     assert.strictEqual(op.versaoBase, 4); assert.strictEqual(op.base.nome, 'Oficial 1'); assert.ok(op.opId);
@@ -158,11 +165,13 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
     st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local', endereco: 'R', cidade: 'C' }] }));
     const B = criarAmbiente(st, { lista: [] }); await esperar();
     let recebido = null;
-    B.ctx.FirebaseService.publicarOficinas = async (senha, ops) => { recebido = { senha, ops }; return { ok: true, adicionadas: 1, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0, detalheAdicionadas: [{ id: U, localId: 1, opId: ops[0].opId, versao: 1 }], detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [] }; };
+    B.ctx.FirebaseService.publicarOficinas = async (ops) => { recebido = { ops }; return { ok: true, adicionadas: 1, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0, erros: 0, detalheAdicionadas: [{ id: U, localId: 1, opId: ops[0].opId, versao: 1 }], detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [] }; };
     B.ev('publicarSelecionadasNoFirebase()');                        // confirm() = true no ambiente de teste
     assert.ok(!B.el('modalSenha').classList.contains('oculto'), 'cartão da senha foi aberto');
-    B.el('inputSenhaAdmin').value = '1234'; B.ev('validarSenhaAdmin()'); await esperar(80);
-    assert.ok(recebido, 'a publicação foi executada após a senha'); assert.strictEqual(recebido.senha, '1234'); assert.strictEqual(recebido.ops[0]._operacao, 'criar');
+    B.el('inputSenhaAdmin').value = '1234'; B.ev('validarSenhaAdmin()'); await esperar(40);
+    assert.ok(!recebido, 'senha operacional ERRADA não executa nada'); assert.ok(!B.el('modalSenha').classList.contains('oculto'), 'cartão continua aberto');
+    B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(80);
+    assert.ok(recebido, 'a publicação foi executada após a senha 3003'); assert.strictEqual(recebido.ops[0]._operacao, 'criar'); assert.strictEqual(recebido.ops[0].oficialId, B.ev('oficinas')[0].idUnico, 'ID oficial = idUnico');
     assert.strictEqual(B.ev('oficinas')[0].uuid, U);                   // oficina passou a ser oficial
     assert.ok(B.el('modalSenha').classList.contains('oculto'));
   });
@@ -173,7 +182,7 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
     const B = criarAmbiente(st, { lista: [] }); await esperar(); let chamou = 0;
     B.ctx.FirebaseService.publicarOficinas = async () => { chamou++; return {}; };
     B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '   '; B.ev('validarSenhaAdmin()'); await esperar(30);
-    B.ev('fecharModalSenha()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(30);
+    B.ev('fecharModalSenha()'); B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(30);
     assert.strictEqual(chamou, 0);
   });
 
@@ -181,23 +190,35 @@ if (require.main !== module) { module.exports = { criarAmbiente, esperar, nuvem 
     const st = new FakeStorage();
     st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local' }] }));
     const B = criarAmbiente(st, { lista: [] }); await esperar(); const avisos = []; B.ctx.alert = (m) => avisos.push(String(m));
-    for (const [codigo, trecho] of [['functions/not-found', 'não está implantada'], ['functions/permission-denied', 'senha administrativa está incorreta'], ['functions/deadline-exceeded', 'demorou demais']]) {
+    for (const [codigo, trecho] of [['permission-denied', 'RECUSOU'], ['unavailable', 'Sem conexão'], ['resource-exhausted', 'cota gratuita']]) {
       B.ctx.FirebaseService.publicarOficinas = async () => { const e = new Error('falhou'); e.code = codigo; throw e; };
-      B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(60);
+      B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(60);
       const a = avisos[avisos.length - 1]; assert.ok(a.includes('NÃO foi concluída') && a.includes(trecho), codigo + ' → ' + a);
     }
     assert.strictEqual(B.ev('oficinas').length, 1); assert.ok(JSON.parse(st.getItem('equipecas_ultima_publicacao_v1')).texto.startsWith('FALHOU'));
   });
 
-  await t('A13 publicação OK relê o servidor e informa o total real do catálogo (prova de gravação)', async () => {
+  await t('A13 publicação OK mostra RESUMO (adicionadas/ignoradas/erros) e relê o servidor (prova de gravação)', async () => {
     const st = new FakeStorage(); const nuv = { lista: [] };
     st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 3, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'Só aqui', origem: 'local' }, { id: 2, nome: 'Outra', origem: 'local' }] }));
     const B = criarAmbiente(st, nuv); await esperar(); const avisos = []; B.ctx.alert = (m) => avisos.push(String(m));
-    B.ctx.FirebaseService.publicarOficinas = async (s, ops) => { ops.forEach((o, i) => nuv.lista.push({ id: o.localId, uuid: 'uuid-pub-0000000000' + i, nome: o.nome, versao: 1 }));
-      return { ok: true, adicionadas: ops.length, atualizadas: 0, duplicatas: 0, conflitos: 0, ignoradas: 0, detalheAdicionadas: ops.map((o, i) => ({ id: 'uuid-pub-0000000000' + i, localId: o.localId, opId: o.opId, versao: 1 })), detalheAtualizadas: [], detalheDuplicatas: [], detalheConflitos: [] }; };
-    B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = 'x'; B.ev('validarSenhaAdmin()'); await esperar(80);
-    assert.ok(avisos[avisos.length - 1].includes('agora tem 2 oficina'), avisos.join('|'));
-    assert.ok(B.ev('oficinas').every((o) => o.uuid));
+    B.ctx.FirebaseService.publicarOficinas = async (ops) => { const novas = ops.slice(0, 1); novas.forEach((o) => nuv.lista.push({ id: o.localId, uuid: o.oficialId, nome: o.nome, versao: 1 }));
+      return { ok: true, adicionadas: 1, atualizadas: 0, duplicatas: 1, ignoradas: 1, conflitos: 0, erros: 0, detalheAdicionadas: novas.map((o) => ({ id: o.oficialId, localId: o.localId, opId: o.opId, versao: 1 })), detalheAtualizadas: [], detalheDuplicatas: [{ tipo: 'conteudo_similar' }], detalheConflitos: [], detalheErros: [] }; };
+    B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(80);
+    const a = avisos[avisos.length - 1];
+    assert.ok(a.includes('Adicionadas: 1') && a.includes('Ignoradas') && a.includes(': 1') && a.includes('Erros: 0') && a.includes('agora tem 1 oficina'), a);
+    assert.strictEqual(B.ev('oficinas').filter((o) => o.uuid).length, 1);
+  });
+
+  await t('A14 login do administrador cancelado: nada é publicado e nada se perde', async () => {
+    const st = new FakeStorage();
+    st.setItem('motorista_expedicao_dados_v1', JSON.stringify({ proximoIdOficina: 2, proximoIdRota: 1, rotas: [], oficinas: [{ id: 1, nome: 'X', origem: 'local' }] }));
+    const B = criarAmbiente(st, { lista: [], adminLogado: false }); await esperar(); let chamou = 0;
+    B.ctx.FirebaseService.publicarOficinas = async () => { chamou++; return {}; };
+    B.ev('publicarSelecionadasNoFirebase()'); B.el('inputSenhaAdmin').value = '3003'; B.ev('validarSenhaAdmin()'); await esperar(40);
+    assert.ok(!B.el('modalLoginAdmin').classList.contains('oculto'), 'pede o login do administrador');
+    B.ev('fecharLoginAdmin()'); await esperar(40);
+    assert.strictEqual(chamou, 0); assert.strictEqual(B.ev('oficinas').length, 1);
   });
 
   finalizar();

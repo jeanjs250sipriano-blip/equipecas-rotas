@@ -645,3 +645,10 @@ label.rotulo{ color:var(--texto-sec); font-weight:600; }
 /* Campo de senha: mascarado por CSS (sem type=password → sem gerenciador/sugestão de senha) */
 .campo-senha{ -webkit-text-security:disc; text-security:disc; letter-spacing:.2em; font-size:20px; text-align:center; }
 .campo-senha::placeholder{ -webkit-text-security:none; letter-spacing:normal; font-size:16px; }
+
+/* Novos modais: ficam acima do Painel quando abertos de dentro dele */
+#modalLoginAdmin{ z-index:750; }
+#modalPendentes{ z-index:600; }
+.linha-pend{ display:flex; justify-content:space-between; gap:12px; font-size:13px; padding:3px 0; border-bottom:1px dashed var(--borda); }
+.linha-pend span{ color:var(--texto-sec); flex:0 0 auto; }
+.linha-pend b{ text-align:right; font-weight:600; word-break:break-word; }

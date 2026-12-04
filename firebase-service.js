@@ -1,10 +1,13 @@
 /**
  * firebase-service.js
- * Camada de acesso ao Firestore (leitura pública) e Cloud Functions (admin).
+ * Camada de acesso ao Firestore e ao Firebase Authentication (plano gratuito Spark).
+ * SEM Cloud Functions, SEM servidor, SEM faturamento.
  *
- * Regras:
- * - Leitura do catálogo oficial: pública, sem autenticação.
- * - Escrita: somente via Cloud Functions com validação de senha no servidor.
+ * Regras (impostas pelo Firestore — ver regras.txt):
+ * - Leitura do catálogo oficial e das lápides de exclusão: pública, sem autenticação.
+ * - Criação em `oficinas_pendentes`: pública (somente criar, com validação de campos).
+ * - Todo o resto (publicar, aprovar, excluir, ler pendentes): somente o administrador autenticado
+ *   (Firebase Authentication). A senha 3003 da interface NÃO é segurança — só evita toques acidentais.
  * - Rotas NUNCA vão para o Firestore.
  */
 
@@ -13,7 +16,10 @@
 
   let _app = null;
   let _db = null;
-  let _functions = null;
+  let _auth = null;
+  let _excluidas = [];
+  let _ultimaLista = null;
+  let _listenerExc = null;
   let _listener = null;
   let _status = 'desconectado'; // desconectado | conectando | online | offline | erro
   let _ultimoErro = null;
@@ -69,12 +75,7 @@
           }
         });
       } catch (_) {}
-      const region = global.FIREBASE_FUNCTIONS_REGION || 'southamerica-east1';
-      try {
-        _functions = firebase.app().functions(region);
-      } catch (_) {
-        _functions = firebase.functions();
-      }
+      try { _auth = firebase.auth(); } catch (e) { console.warn('[Firebase] Authentication indisponível:', e); }
       _status = 'conectando';
       notificarStatus();
       return true;
@@ -118,6 +119,9 @@
     snap.forEach(function (doc) { lista.push(docParaOficina(doc)); });
     return lista;
   }
+
+  const NOME_EXCLUIDAS = 'oficinas_excluidas';
+  const NOME_PENDENTES = 'oficinas_pendentes';
 
   function colecaoOficinas() {
     const nome = global.FIRESTORE_COLECAO_OFICINAS || 'oficinas_oficiais';
@@ -183,7 +187,8 @@
         _ultimoErro = null;
         notificarStatus();
         const lista = snapParaLista(snap);
-        if (typeof callback === 'function') callback(lista);
+        _ultimaLista = lista;
+        if (typeof callback === 'function') callback(lista, _excluidas.slice());
       },
       function (err) {
         console.error('[Firebase] Listener erro:', err);
@@ -192,103 +197,128 @@
         notificarStatus();
       }
     );
+    // Lápides (exclusões OFICIAIS) — coleção pequena de leitura pública
+    if (_listenerExc) { try { _listenerExc(); } catch (_) {} _listenerExc = null; }
+    try {
+      _listenerExc = _db.collection(NOME_EXCLUIDAS).onSnapshot(function (snap) {
+        const ids = []; snap.forEach(function (d) { ids.push(d.id); });
+        _excluidas = ids;
+        if (_ultimaLista && typeof callback === 'function') callback(_ultimaLista, _excluidas.slice());
+      }, function () { /* sem lápides: segue sem propagar exclusões oficiais */ });
+    } catch (_) {}
     return function cancelar() {
       if (_listener) {
         try { _listener(); } catch (_) {}
         _listener = null;
       }
+      if (_listenerExc) { try { _listenerExc(); } catch (_) {} _listenerExc = null; }
     };
   }
 
-  /**
-   * Chama Cloud Function administrativa.
-   * @param {string} nomeFuncao - nome da callable
-   * @param {object} dados - payload (deve incluir senhaAdmin)
-   */
-  function chamarAdmin(nomeFuncao, dados) {
-    if (!init() || !_functions) {
-      return Promise.reject(new Error(_ultimoErro || 'Firebase Functions não disponível'));
-    }
-    const fn = _functions.httpsCallable(nomeFuncao);
-    return fn(dados || {}).then(function (res) {
-      return res && res.data ? res.data : res;
-    });
+  /** Lê as lápides de exclusão oficial (leitura pública). Falha → lista vazia (nada é removido). */
+  function carregarExcluidas() {
+    if (!init() || !_db) return Promise.resolve([]);
+    return _db.collection(NOME_EXCLUIDAS).get().then(function (snap) {
+      const ids = []; snap.forEach(function (d) { ids.push(d.id); });
+      _excluidas = ids; return ids;
+    }).catch(function () { return _excluidas.slice(); });
   }
 
-  /**
-   * Publicação com merge (somente registros selecionados).
-   * Requer senhaAdmin validada no servidor.
-   */
-  function publicarOficinas(senhaAdmin, registros) {
-    return chamarAdmin('adminPublicarOficinas', {
-      senhaAdmin: senhaAdmin,
-      oficinas: registros
-    });
-  }
-
-  /**
-   * Exclusão oficial definitiva.
-   */
-  function excluirOficinaOficial(senhaAdmin, uuidOuId) {
-    return chamarAdmin('adminExcluirOficina', {
-      senhaAdmin: senhaAdmin,
-      id: uuidOuId
-    });
-  }
-
-  /**
-   * Backup oficial (somente catálogo, sem rotas).
-   */
-  function gerarBackupOficial(senhaAdmin) {
-    return chamarAdmin('adminBackupOficial', {
-      senhaAdmin: senhaAdmin
-    });
-  }
-
-  /**
-   * Testa conectividade (leitura pública).
-   */
-  function testarConexao() {
-    if (!init()) {
-      return Promise.reject(new Error(_ultimoErro || 'Config incompleta'));
-    }
+  /** Catálogo oficial + lápides, para a sincronização. */
+  function carregarCatalogo() {
     return carregarOficinasOficiais().then(function (lista) {
-      return {
-        ok: true,
-        quantidade: lista.length,
-        status: _status
-      };
+      return carregarExcluidas().then(function (ex) { return { oficinas: lista, excluidas: ex }; });
     });
   }
 
+  /* ============================ Administração (Firebase Authentication) ============================ */
+
+  function usuarioAtual() {
+    const u = _auth && _auth.currentUser;
+    return u ? { uid: u.uid, email: u.email || null, anonimo: !!u.isAnonymous } : null;
+  }
+  function ehAdminLogado() { const u = usuarioAtual(); return !!(u && !u.anonimo && u.email); }
+
+  /** Aguarda o SDK restaurar a sessão salva (evita achar que não está logado logo ao abrir). */
+  function aguardarAuth() {
+    if (!init() || !_auth) return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      const cancelar = _auth.onAuthStateChanged(function () { try { cancelar(); } catch (_) {} resolve(usuarioAtual()); });
+    });
+  }
+
+  function loginAdmin(email, senha) {
+    if (!init() || !_auth) return Promise.reject(new Error(_ultimoErro || 'Firebase Authentication não disponível'));
+    return _auth.signInWithEmailAndPassword(String(email || '').trim(), String(senha || '')).then(function () { return usuarioAtual(); });
+  }
+  function logoutAdmin() { return _auth ? _auth.signOut() : Promise.resolve(); }
+
+  function servicoAdmin() {
+    if (!init() || !_db) throw new Error(_ultimoErro || 'Firebase não disponível');
+    if (!global.ServicoAdmin) throw new Error('servico-admin.js não carregado');
+    return global.ServicoAdmin.criarServico({
+      db: _db, FieldValue: firebase.firestore.FieldValue,
+      colecao: global.FIRESTORE_COLECAO_OFICINAS || 'oficinas_oficiais',
+      colecaoExcluidas: NOME_EXCLUIDAS, colecaoPendentes: NOME_PENDENTES
+    });
+  }
+
+  /** Publicação por mesclagem (admin autenticado; o Firestore recusa qualquer outra conta). */
+  function publicarOficinas(ops, opcoes) { return servicoAdmin().publicar(ops, opcoes); }
+  function excluirOficinaOficial(uuidOuId) { return servicoAdmin().excluir(uuidOuId); }
+  function gerarBackupOficial() { return servicoAdmin().backup(); }
+  function listarPendentes() { return servicoAdmin().listarPendentes(); }
+  function aprovarPendente(id, opcoes) { return servicoAdmin().aprovarPendente(id, opcoes); }
+  function descartarPendente(id) { return servicoAdmin().descartarPendente(id); }
+
   /**
-   * Diagnóstico completo, em 3 etapas independentes:
-   *  1) configuração; 2) LEITURA do Firestore direto do servidor (não do cache);
-   *  3) Cloud Function ALCANÇÁVEL (chamada com senha vazia: "permission-denied" = função implantada e
-   *     respondendo; "not-found" = não implantada / nome ou região errados).
-   * Nunca grava nada.
+   * Envia uma oficina cadastrada localmente à fila de verificação (SEM senha, SEM login).
+   * A regra do Firestore só permite CRIAR (o ID é o idUnico): reenviar a mesma oficina é recusado,
+   * o que aqui significa "já enviada". Retorna {estado:'enviada'|'ja_existente'|'timeout'}.
+   */
+  function enviarPendente(payload, timeoutMs) {
+    if (!init() || !_db) return Promise.reject(new Error(_ultimoErro || 'Firebase não disponível'));
+    const id = String(payload.idUnico);
+    const dados = Object.assign({}, payload, { enviadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+    const envio = _db.collection(NOME_PENDENTES).doc(id).set(dados).then(
+      function () { return { estado: 'enviada' }; },
+      function (err) {
+        if (err && /permission-denied/.test(String(err.code || ''))) return { estado: 'ja_existente', codigo: err.code };
+        throw err;
+      });
+    const limite = new Promise(function (resolve) { setTimeout(function () { resolve({ estado: 'timeout' }); }, timeoutMs || 10000); });
+    return Promise.race([envio, limite]);
+  }
+
+  /** Teste simples de leitura pública. */
+  function testarConexao() {
+    return carregarOficinasOficiais().then(function (l) { return { ok: true, quantidade: l.length }; });
+  }
+
+  /**
+   * Diagnóstico em etapas independentes (nunca grava nada):
+   *  1) configuração; 2) LEITURA pública do catálogo direto do servidor;
+   *  3) administrador: login + permissão de leitura da fila de pendentes (só o admin das regras lê).
    */
   function diagnosticar() {
-    const r = { configurado: false, leitura: null, funcao: null };
+    const r = { configurado: false, leitura: null, admin: null };
     if (!init() || !_db) {
       r.leitura = { ok: false, codigo: 'config', mensagem: _ultimoErro || 'Firebase não inicializado' };
-      r.funcao = { ok: false, estado: 'nao_testada' };
+      r.admin = { estado: 'nao_testado' };
       return Promise.resolve(r);
     }
     r.configurado = true;
     return colecaoOficinas().get({ source: 'server' })
       .then(function (snap) { r.leitura = { ok: true, quantidade: snap.size }; })
       .catch(function (err) { r.leitura = { ok: false, codigo: (err && err.code) || '', mensagem: (err && err.message) || String(err) }; })
+      .then(function () { return aguardarAuth(); })
       .then(function () {
-        return chamarAdmin('adminBackupOficial', { senhaAdmin: '' })
-          .then(function () { r.funcao = { ok: true, estado: 'respondeu' }; })
+        if (!ehAdminLogado()) { r.admin = { estado: 'nao_logado' }; return; }
+        return _db.collection(NOME_PENDENTES).where('status', '==', 'aguardando').limit(1).get()
+          .then(function () { r.admin = { estado: 'admin_ok', email: usuarioAtual().email }; })
           .catch(function (err) {
             const codigo = (err && err.code) || '';
-            r.funcao = {
-              ok: codigo === 'functions/permission-denied' || codigo === 'permission-denied',
-              estado: /permission-denied/.test(codigo) ? 'implantada' : (/not-found/.test(codigo) ? 'nao_implantada' : 'erro'),
-              codigo: codigo, mensagem: (err && err.message) || String(err)
-            };
+            r.admin = { estado: /permission-denied/.test(codigo) ? 'conta_sem_permissao' : 'erro', codigo: codigo, mensagem: (err && err.message) || String(err), email: usuarioAtual().email };
           });
       })
       .then(function () { return r; });
@@ -300,12 +330,22 @@
     getStatus,
     onStatusChange,
     carregarOficinasOficiais,
+    carregarExcluidas,
+    carregarCatalogo,
     observarOficinasOficiais,
-    chamarAdmin,
-    publicarOficinas,
     docParaOficina,
+    usuarioAtual,
+    ehAdminLogado,
+    aguardarAuth,
+    loginAdmin,
+    logoutAdmin,
+    publicarOficinas,
     excluirOficinaOficial,
     gerarBackupOficial,
+    listarPendentes,
+    aprovarPendente,
+    descartarPendente,
+    enviarPendente,
     testarConexao
   };
 })(window);

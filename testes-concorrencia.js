@@ -1,9 +1,9 @@
-/** Testes de CONCORRÊNCIA — backend real (cloud-functions-core.js) com Firestore FALSO transacional + core.js real. */
+/** Testes de CONCORRÊNCIA — servico-admin.js REAL (roda no navegador do admin) com Firestore FALSO transacional + core.js real. */
 'use strict';
 const fs = require('fs'); const vm = require('vm');
 const { assert, criarSuite, FakeFirestore, FieldValue } = require('./test-helpers');
 const Core = require('./core.js');
-const { criarServico, compararSenha, ErroServico } = require('./cloud-functions-core.js');
+const { criarServico, ErroServico } = require('./servico-admin.js');
 
 // firebase-service.js REAL (mapeamento doc → oficina, inclui `versao`)
 const ctx = { console, navigator: {}, setTimeout }; ctx.window = ctx; vm.createContext(ctx);
@@ -161,16 +161,11 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
   await t('K17 validações: lote vazio/grande recusado; whitelist impede alterar versao/idNumerico/deletada via payload', async () => {
     const { db, srv } = novoAmbiente();
     await assert.rejects(() => srv.publicar([]), (e) => e instanceof ErroServico && e.code === 'invalid-argument');
-    await assert.rejects(() => srv.publicar(new Array(201).fill({ nome: 'x' })), (e) => e.code === 'invalid-argument');
+    await assert.rejects(() => srv.publicar(new Array(1001).fill({ nome: 'x' })), (e) => e.code === 'invalid-argument');
     const A = await carregarDispositivo(db); editar(A, { telefone: '5' }, 1);
     const o = ops(A); o[0].dados.versao = 999; o[0].dados.idNumerico = 77; o[0].dados.deletada = true;
     await srv.publicar(o);
     assert.strictEqual(db.oficial(U).versao, 2); assert.strictEqual(db.oficial(U).idNumerico, 12); assert.notStrictEqual(db.oficial(U).deletada, true);
-  });
-
-  await t('K18 compararSenha: tempo constante (sha256+timingSafeEqual), tamanhos diferentes e vazio', () => {
-    assert.ok(compararSenha('Segredo!123', 'Segredo!123')); assert.ok(!compararSenha('segredo!123', 'Segredo!123'));
-    assert.ok(!compararSenha('a', 'abc')); assert.ok(!compararSenha('', '')); assert.ok(!compararSenha(null, 'x'));
   });
 
   await t('K19 firebase-service real expõe `versao` (legado sem campo = 0)', async () => {
@@ -184,7 +179,8 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     // Aparelho A restaura um backup local antigo (oficinas sem UUID = "só neste aparelho")
     const pack = Core.interpretarBackup([{ id: 1, nome: 'Peças Norte', endereco: 'Rua A', cidade: 'Curitiba', lat: -25.4, lng: -49.2 }, { id: 2, nome: 'Peças Sul', endereco: 'Rua B', cidade: 'Curitiba' }]).pack;
     const A = Core.restaurarSubstituir({ oficinas: [], rotas: [], proximoIdOficina: 1, proximoIdRota: 1 }, {}, pack);
-    assert.ok(A.estado.oficinas.every((o) => !o.uuid && o.origem === 'local'));
+    A.estado.oficinas = Core.garantirIdsUnicos(A.estado.oficinas).oficinas;
+    assert.ok(A.estado.oficinas.every((o) => !o.uuid && o.origem === 'local' && o.idUnico));
     // Só "baixar backup" NÃO publica: nuvem continua vazia e o aparelho B não recebe nada
     const antes = await db.collection('oficinas_oficiais').get(); assert.strictEqual(antes.size, 0);
     // Publicar (botão correto)
@@ -196,27 +192,29 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     assert.deepStrictEqual(B.estado.oficinas.map((o) => o.nome).sort(), ['Peças Norte', 'Peças Sul']);
     assert.ok(B.estado.oficinas.every((o) => o.uuid && o.origem === 'oficial'));
     // Depois: o admin adiciona outra; B recebe na próxima leitura sem perder as suas rotas/locais
-    const nova = Core.prepararPublicacao([Core.normalizarOficina({ id: 3, nome: 'Peças Leste', endereco: 'Rua C', origem: 'local' })], {});
+    const nova = Core.prepararPublicacao(Core.garantirIdsUnicos([Core.normalizarOficina({ id: 3, nome: 'Peças Leste', endereco: 'Rua C', origem: 'local' })]).oficinas, {});
     await srv.publicar(nova.ops);
     const snap2 = await db.collection('oficinas_oficiais').get(); const l2 = []; snap2.forEach((d) => l2.push(FS.docParaOficina(d)));
     const B2 = Core.aplicarCatalogoOficial(Object.assign({}, B.estado, { rotas: [{ id: 1, nome: 'R', oficinaIds: [B.estado.oficinas[0].id], paradasSnapshot: [] }] }), l2, {});
     assert.strictEqual(B2.estado.oficinas.length, 3); assert.strictEqual(B2.estado.rotas.length, 1);
   });
 
-  await t('K21 diagnosticar() distingue: tudo OK / função não implantada / leitura bloqueada pelas regras / Firebase vazio', async () => {
-    const mk = (docs, leituraErr, funcCodigo) => {
+  await t('K21 diagnosticar() distingue: tudo OK / leitura bloqueada / admin não logado / conta sem permissão / Firebase vazio', async () => {
+    const mk = (docs, leituraErr, usuario, pendErr) => {
       const c2 = { console, navigator: { onLine: true }, setTimeout }; c2.window = c2; vm.createContext(c2);
       c2.FIREBASE_CONFIG = { apiKey: 'AIzaX', projectId: 'p' };
-      const col = { get: async () => { if (leituraErr) { const e = new Error('Missing or insufficient permissions.'); e.code = leituraErr; throw e; } return { size: docs, forEach() {} }; } };
-      c2.firebase = { initializeApp: () => ({}), firestore: () => ({ settings() {}, enablePersistence: () => Promise.resolve(), collection: () => col }),
-        app: () => ({ functions: () => ({ httpsCallable: () => async () => { const e = new Error('x'); e.code = funcCodigo; throw e; } }) }) };
+      const col = (nome) => ({ get: async () => { if (nome === 'oficinas_oficiais' && leituraErr) { const e = new Error('Missing or insufficient permissions.'); e.code = leituraErr; throw e; } return { size: docs, forEach() {} }; },
+        where: () => ({ limit: () => ({ get: async () => { if (pendErr) { const e = new Error('x'); e.code = pendErr; throw e; } return { size: 0, forEach() {} }; } }) }) });
+      c2.firebase = { initializeApp: () => ({}), firestore: () => ({ settings() {}, enablePersistence: () => Promise.resolve(), collection: col }),
+        auth: () => ({ currentUser: usuario, onAuthStateChanged: (cb) => { setTimeout(cb, 0); return () => {}; } }) };
       vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), c2); return c2.FirebaseService;
     };
-    let r = await mk(326, null, 'functions/permission-denied').diagnosticar();
-    assert.ok(r.leitura.ok && r.leitura.quantidade === 326 && r.funcao.estado === 'implantada');
-    r = await mk(0, null, 'functions/not-found').diagnosticar(); assert.strictEqual(r.leitura.quantidade, 0); assert.strictEqual(r.funcao.estado, 'nao_implantada');
-    r = await mk(0, 'permission-denied', 'functions/permission-denied').diagnosticar(); assert.strictEqual(r.leitura.ok, false); assert.strictEqual(r.leitura.codigo, 'permission-denied');
-    r = await mk(0, null, 'functions/internal').diagnosticar(); assert.strictEqual(r.funcao.estado, 'erro');
+    const adm = { uid: 'u1', email: 'a@x.com', isAnonymous: false };
+    let r = await mk(326, null, adm, null).diagnosticar();
+    assert.ok(r.leitura.ok && r.leitura.quantidade === 326 && r.admin.estado === 'admin_ok' && r.admin.email === 'a@x.com');
+    r = await mk(0, null, null, null).diagnosticar(); assert.strictEqual(r.leitura.quantidade, 0); assert.strictEqual(r.admin.estado, 'nao_logado');
+    r = await mk(0, null, adm, 'permission-denied').diagnosticar(); assert.strictEqual(r.admin.estado, 'conta_sem_permissao');
+    r = await mk(0, 'permission-denied', null, null).diagnosticar(); assert.strictEqual(r.leitura.ok, false); assert.strictEqual(r.leitura.codigo, 'permission-denied');
     const naoConf = { console, navigator: {}, setTimeout }; naoConf.window = naoConf; vm.createContext(naoConf); naoConf.FIREBASE_CONFIG = { apiKey: 'COLOQUE_SUA_API_KEY_AQUI', projectId: 'SEU_PROJETO_ID' };
     vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), naoConf); assert.strictEqual((await naoConf.FirebaseService.diagnosticar()).configurado, false);
   });

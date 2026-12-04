@@ -18,7 +18,7 @@
 <!-- Firebase SDK (compat) -->
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-functions-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 
 
 </head>
@@ -456,13 +456,19 @@
     <div class="legenda">Só BAIXA arquivos: o backup LOCAL COMPLETO deste aparelho e, com a senha, uma cópia do catálogo oficial. <b>Não envia nada para a nuvem.</b></div>
 
     <button class="btn sucesso" onclick="publicarSelecionadasNoFirebase()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg> Publicar oficinas deste aparelho no catálogo oficial</button>
-    <div class="legenda"><b>É este botão que coloca oficinas na nuvem</b>, para todos os motoristas receberem automaticamente. Envia as oficinas que só existem neste aparelho e as alterações pendentes (merge, sem sobrescrita). Exige a senha administrativa.</div>
+    <div class="legenda"><b>É este botão que coloca oficinas na nuvem</b>, para todos os motoristas receberem automaticamente. Envia as oficinas que só existem neste aparelho e as alterações pendentes (merge, sem sobrescrita). Exige a senha “3003” e o login do administrador (Firebase).</div>
+
+    <button class="btn primario" onclick="abrirPendentesVerificacao()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg> Oficinas salvas em outros dispositivos para verificação</button>
+    <div class="legenda">Fila de oficinas cadastradas por outros aparelhos. Você confere o mapa e adiciona cada uma ao catálogo oficial.</div>
 
     <button class="btn" onclick="revisarConflitosLocais()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> Revisar conflitos de edição</button>
     <div class="legenda">Mostra alterações pendentes baseadas em uma versão antiga do catálogo oficial e permite resolvê-las conscientemente.</div>
 
+    <button class="btn" onclick="sairDoAdminFirebase()">Sair da conta de administrador (este aparelho)</button>
+    <div class="legenda">Remove o login do administrador deste aparelho. A senha “3003” continua só como trava de interface.</div>
+
     <button class="btn" onclick="testarConexaoNuvem()"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Testar conexão Firebase</button>
-    <div class="legenda">Verifica se o Firebase Firestore está acessível (leitura pública do catálogo).</div>
+    <div class="legenda">Diagnóstico: configuração, leitura do catálogo e conta de administrador.</div>
 
     <input type="file" id="inputArquivoBackup" accept=".json,.txt,application/json,text/plain" style="display:none" onchange="aoSelecionarArquivoBackup(event)">
 
@@ -484,6 +490,35 @@
     <div class="legenda">Adiciona o que ainda não existe, remapeando IDs e as paradas das rotas importadas. Referências ambíguas são sinalizadas, não resolvidas.</div>
 
     <button class="btn" style="margin-top:16px;" onclick="fecharModalRestaurarOpcoes()">Cancelar</button>
+  </div>
+</div>
+
+<!-- ===================== MODAL: LOGIN DO ADMINISTRADOR (Firebase Authentication) ===================== -->
+<div class="modal-overlay oculto" id="modalLoginAdmin">
+  <div class="modal-caixa">
+    <h2>Entrar como administrador</h2>
+    <div class="legenda">Use o e-mail e a senha da conta de administrador criada no Firebase (Authentication). Fica salvo neste aparelho; não é a senha “3003”.</div>
+    <input type="text" inputmode="email" id="inputLoginEmail" placeholder="E-mail do administrador" autocomplete="username" autocapitalize="none" spellcheck="false" style="margin-top:10px;">
+    <input type="text" id="inputLoginSenha" class="campo-senha" placeholder="Senha" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" name="pin-login-admin" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" style="margin-top:8px;" onkeydown="if(event.key==='Enter') enviarLoginAdmin();">
+    <div id="msgLoginAdmin" class="legenda" style="color:var(--perigo); min-height:18px; margin-top:6px;"></div>
+    <div class="linha-btns" style="margin-top:8px;">
+      <button class="btn primario" onclick="enviarLoginAdmin()">Entrar</button>
+      <button class="btn" onclick="fecharLoginAdmin()">Cancelar</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== MODAL: OFICINAS SALVAS EM OUTROS DISPOSITIVOS PARA VERIFICAÇÃO ===================== -->
+<div class="modal-overlay oculto" id="modalPendentes">
+  <div class="modal-caixa">
+    <h2>Oficinas salvas em outros dispositivos para verificação</h2>
+    <div class="legenda">Cadastros enviados pelos motoristas e funcionários. Confira a localização e adicione <b>uma a uma</b> ao catálogo oficial. Nada entra no catálogo sem a sua aprovação.</div>
+    <div id="contadorPendentes" class="legenda" style="font-weight:700; margin-top:6px;"></div>
+    <div id="listaPendentes" style="margin-top:10px; max-height:55vh; overflow-y:auto;"></div>
+    <div class="linha-btns" style="margin-top:12px;">
+      <button class="btn" onclick="carregarPendentesVerificacao()">Atualizar lista</button>
+      <button class="btn" onclick="fecharPendentesVerificacao()">Fechar</button>
+    </div>
   </div>
 </div>
 
@@ -521,6 +556,7 @@
 <script src="firebase-config.js"></script>
 <script src="core.js"></script>
 <script src="local-storage.js"></script>
+<script src="servico-admin.js"></script>
 <script src="firebase-service.js"></script>
 <script src="admin-service.js"></script>
 <script src="app.js"></script>

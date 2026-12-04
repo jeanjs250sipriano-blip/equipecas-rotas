@@ -5,6 +5,7 @@
   },
   "emulators": {
     "firestore": { "port": 8080 },
+    "auth": { "port": 9099 },
     "ui": { "enabled": false }
   },
   "hosting": {
@@ -13,9 +14,6 @@
       "firebase.json",
       "**/.*",
       "**/node_modules/**",
-      "cloud-functions.js",
-      "cloud-functions-core.js",
-      "functions-package.json",
       "package.json",
       "test*.js",
       "testes-*.js",
