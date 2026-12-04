@@ -1,35 +1,24 @@
 # Equipe Peças – Rotas
 
-Aplicativo web (HTML/CSS/JS puro) hospedado no **GitHub Pages**, com banco local no navegador de cada aparelho e um **catálogo central de oficinas no Firebase — somente plano gratuito (Spark)**: Cloud Firestore + Firebase Authentication. **Sem Cloud Functions, sem Cloud Run, sem servidor, sem Blaze, sem cartão.**
+Aplicativo web (HTML/CSS/JS puro) hospedado no **GitHub Pages**, com banco local no navegador de cada aparelho e um **catálogo central de oficinas no Firebase — somente plano gratuito (Spark)**: Cloud Firestore + **sem login e sem Authentication**. **Sem Cloud Functions, sem Cloud Run, sem servidor, sem Blaze, sem cartão.**
 
 URL: https://jeanjs250sipriano-blip.github.io/equipecas-rotas/
 
 ## Como funciona
 
-| Quem | O que pode | Como é garantido |
-|------|-----------|-------------------|
-| Qualquer motorista/funcionário (sem login, sem senha) | Ler o catálogo oficial; cadastrar oficinas **localmente**; enviar o cadastro à **fila de verificação** | Regras do Firestore: leitura pública; `oficinas_pendentes` só aceita **criar** (com validação de campos) |
-| Administrador | Publicar oficinas, aprovar pendentes, excluir oficialmente, ler a fila | Senha operacional **3003** (trava de tela) **+ login no Firebase Authentication** — e o **Firestore** só aceita a conta cujo UID está em `regras.txt` |
+**Sem login.** Qualquer aparelho lê o catálogo e envia cadastros à fila; as telas administrativas pedem a senha **3003**.
 
-> A senha **3003** está no código público: serve só para evitar toques acidentais. **Quem protege o banco são as regras do Firestore + o login do administrador.** Se o UID das regras não for configurado, ninguém consegue gravar (falha segura).
+> ⚠ A senha **3003** e a configuração do Firebase estão no código público do site. Sem login, o Firestore **não distingue o administrador de outra pessoa**: quem souber o projeto consegue gravar, dentro das validações das regras. Por isso as regras **impedem apagar** qualquer documento, validam os dados, exigem incrementar a versão para alterar uma oficina e deixam a fila só aceitar criação. Se isso deixar de ser aceitável, o caminho é reativar o login (versão 4.0).
 
 ### Fluxo das oficinas
 1. O funcionário salva uma oficina → fica no banco local **e** vai (automaticamente, sem senha) para `oficinas_pendentes` (sem foto). Offline: tenta de novo depois.
-2. O administrador abre **Ajustes → Painel → “Oficinas salvas em outros dispositivos para verificação”** (senha 3003 + login), confere os dados, abre o **mapa** e toca **Adicionar esta oficina** (uma por vez). Duplicada → informa e não duplica. Falha → continua na fila.
+2. Você abre **Ajustes → Painel → “Oficinas salvas em outros dispositivos para verificação”** (senha 3003), confere os dados, abre o **mapa** e toca **Adicionar esta oficina** (uma por vez). Duplicada → informa e não duplica. Falha → continua na fila.
 3. Todo aparelho, ao abrir (e em tempo real), lê o catálogo, **mescla** com as oficinas locais (por identificação única), nunca apaga oficinas locais nem rotas.
-4. Publicação em lote (**Publicar oficinas deste aparelho no catálogo oficial**): mesclagem; existentes são ignoradas; no fim mostra **adicionadas / ignoradas / erros**.
+4. **Publicar oficinas deste aparelho no catálogo oficial** (senha 3003): mesclagem; existentes são ignoradas; no fim mostra **adicionadas / ignoradas / erros**. Funciona em qualquer aparelho com backup melhor.
+5. Exclusão oficial = **lápide** (`oficinas_excluidas`): o documento fica oculto no banco e os aparelhos removem a cópia (mantendo as rotas antigas).
 
-## Configuração (uma vez) — tudo pelo navegador, sem instalar nada
-
-1. **Firestore** já criado (modo produção).
-2. **Authentication → Método de login → ativar “E-mail/senha”.**
-3. **Authentication → Usuários → Adicionar usuário**: e-mail + senha **forte** do administrador. Copie o **UID do usuário**.
-4. Abra `regras.txt`, troque `COLE_AQUI_O_UID_DO_ADMINISTRADOR` pelo UID e **cole o conteúdo em Firestore → Regras → Publicar**.
-5. `firebase-config.js` com os dados do app Web (já feito; **não sobrescreva o seu ao subir arquivos**).
-6. Suba os arquivos da raiz para o GitHub Pages (sem subpastas).
-7. No app: Ajustes → Painel → **Testar conexão** (deve mostrar leitura OK; após logar, “administrador OK”).
-
-Se o login falhar com “domínio não autorizado”: Authentication → Configurações → Domínios autorizados → adicione `jeanjs250sipriano-blip.github.io`.
+## Configuração (uma vez) — pelo navegador
+1. Firestore criado. 2. **Firestore → Regras:** cole o conteúdo de `regras.txt` e **Publicar**. 3. `firebase-config.js` com os dados do app Web (**não sobrescreva o seu**). 4. Suba os arquivos da raiz no GitHub Pages (sem subpastas). 5. No app: Painel → **Testar conexão**.
 
 ## Cotas do plano gratuito (Spark)
 Firestore: 50 mil leituras/dia e 20 mil escritas/dia. Cada abertura do app lê o catálogo (≈ 400 a 800 leituras com 400 oficinas), então ~60 aberturas/dia somadas já chegam a 50 mil. **No Spark, ao estourar a cota as operações falham até o dia seguinte — não há cobrança.** O app continua funcionando com os dados locais. Alerta/monitoramento: Firebase Console → Uso.
@@ -40,8 +29,8 @@ Firestore: 50 mil leituras/dia e 20 mil escritas/dia. Cada abertura do app lê o
 | `index.html`, `styles.css`, `app.js` | Interface e lógica de tela |
 | `core.js` | Regras de negócio puras (backup v2, restauração, remapeamento de IDs, exclusão local, sincronização, pendências/versão, fila de verificação). Roda no navegador e no Node |
 | `servico-admin.js` | Operações administrativas executadas no navegador do admin (publicar por mesclagem com transações, aprovar/descartar pendentes, excluir oficial) |
-| `firebase-service.js` | Firestore + Authentication (leitura pública, login do admin, envio à fila, diagnóstico) |
-| `admin-service.js` | Senha operacional 3003 + login do administrador |
+| `firebase-service.js` | Firestore (leitura, envio à fila, diagnóstico) |
+| `admin-service.js` | Senha operacional 3003 |
 | `local-storage.js` | Persistência local (estado, pendências, exclusões locais) |
 | `firebase-config.js` | Configuração pública do app Web (modelo; use o seu) |
 | `regras.txt` | Regras do Firestore (colar no console) |

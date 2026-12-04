@@ -189,7 +189,7 @@ function aplicarDados(dados){
 /** Publica SOMENTE o cadastro de oficinas na nuvem (nunca rotas).
  *  Rotas são privadas por dispositivo. Só chamar após senha administrativa validada no servidor. */
 function publicarOficinasNaNuvem(mostrarFeedback){
-  /* Publicação oficial: senha operacional + login do administrador (Firebase Auth) + regras do Firestore.
+  /* Publicação oficial: senha operacional 3003 (trava de interface) + validações das regras do Firestore (sem login).
      Chamadas automáticas/silenciosas NÃO publicam mais na nuvem.
      Use o painel admin → Publicar no Firebase. */
   if(mostrarFeedback){
@@ -2506,7 +2506,7 @@ function fecharModalSenha(){
 }
 function validarSenhaAdmin(){
   // Delega ao AdminService: a senha digitada é passada ao callback
-  // e a autorização real é do Firestore (regras + Firebase Authentication).
+  // e o Firestore apenas valida formato e impede apagar (regras.txt).
   if (window.AdminService && typeof AdminService.validarSenhaAdmin === 'function') {
     return AdminService.validarSenhaAdmin();
   }
@@ -2730,23 +2730,15 @@ function explicarErroFirebase(err){
   const codigo = String((err && err.code) || '').replace('functions/','').replace('firestore/','').replace('auth/','');
   const msg = (err && err.message) ? String(err.message) : String(err || 'erro desconhecido');
   const dicas = {
-    'permission-denied': 'O Firestore RECUSOU a operação. Causas comuns: você não está logado como administrador, a conta não é a do administrador nas regras (confira o UID em regras.txt e publique as regras), ou as regras não foram publicadas.',
-    'unauthenticated': 'Faça login como administrador (e-mail e senha do Firebase Authentication).',
+    'permission-denied': 'O Firestore RECUSOU a operação. Publique no console (Firestore → Regras) o regras.txt MAIS RECENTE desta versão; regras antigas (com login de administrador) recusam gravações sem login.',
     'resource-exhausted': 'A cota gratuita diária do Firebase foi atingida (renova no dia seguinte) ou há requisições demais. O app continua funcionando com os dados locais.',
     'deadline-exceeded': 'A operação demorou demais (tempo esgotado). Tente de novo; oficinas já gravadas não duplicam.',
     'unavailable': 'Sem conexão com o servidor do Firebase agora. Verifique a internet/bloqueadores e tente de novo.',
     'failed-precondition': 'Operação recusada pelo servidor (veja a mensagem; pode faltar um índice).',
     'invalid-argument': 'O servidor recusou os dados enviados (veja a mensagem).',
-    'cancelado': 'Login do administrador cancelado.',
     'not-found': 'Registro não encontrado (talvez já processado por outro dispositivo).'
   };
-  let extra = '';
-  if (codigo === 'permission-denied' && window.FirebaseService && FirebaseService.usuarioAtual) {
-    const u = FirebaseService.usuarioAtual();
-    extra = u ? '\n\nConta logada neste aparelho:\nE-mail: ' + (u.email || '—') + '\nUID: ' + u.uid + '\n(Esse UID precisa estar escrito, entre aspas, em regras.txt no lugar de COLE_AQUI_O_UID_DO_ADMINISTRADOR — e as regras precisam estar PUBLICADAS.)'
-              : '\n\nNenhuma conta de administrador está logada neste aparelho.';
-  }
-  return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '') + extra;
+  return (codigo ? '[' + codigo + '] ' : '') + msg + (dicas[codigo] ? '\n\n➜ ' + dicas[codigo] : '');
 }
 
 function registrarUltimaPublicacao(texto){
@@ -2761,19 +2753,14 @@ function testarConexaoNuvem(){
   }
   mostrarToast('Diagnosticando a nuvem...', '');
   FirebaseService.diagnosticar().then(function(r){
-    const L = r.leitura || {}, A = r.admin || {};
+    const L = r.leitura || {}, Q = r.fila || {};
     let txt = 'DIAGNÓSTICO DA NUVEM\n\n';
     txt += '1) Configuração: ' + (r.configurado ? 'OK' : 'INCOMPLETA (firebase-config.js)') + '\n';
     txt += '2) Leitura do catálogo (servidor): ' + (L.ok ? 'OK — ' + L.quantidade + ' oficina(s) no Firebase' : 'FALHOU — ' + explicarErroFirebase({ code: L.codigo, message: L.mensagem })) + '\n';
-    txt += '3) Administrador: ' +
-      (A.estado === 'admin_ok' ? 'OK — logado como ' + A.email + ' (UID ' + A.uid + ') e com permissão' :
-       A.estado === 'nao_logado' ? 'não logado neste aparelho (o login é pedido ao publicar/aprovar)' :
-       A.estado === 'conta_sem_permissao' ? 'PROBLEMA — logado como ' + A.email + ' (UID ' + A.uid + '), mas o Firestore recusa: esse UID não é o que está nas regras. Copie este UID para regras.txt e publique as regras.' :
-       A.estado === 'nao_testado' ? 'não testado' :
-       'PROBLEMA — ' + explicarErroFirebase({ code: A.codigo, message: A.mensagem })) + '\n';
+    txt += '3) Fila de verificação: ' + (Q.ok ? 'OK — ' + Q.quantidade + ' aguardando' : 'FALHOU — ' + explicarErroFirebase({ code: Q.codigo, message: Q.mensagem })) + '\n';
     if (L.ok && L.quantidade === 0) txt += '\nO Firebase está VAZIO: nenhuma oficina foi publicada ainda.';
     alert(txt);
-    const ok = L.ok && (A.estado === 'admin_ok' || A.estado === 'nao_logado');
+    const ok = L.ok && Q.ok;
     mostrarToast(ok ? 'Nuvem OK.' : '⚠ Há problema na nuvem (veja o aviso).', ok ? 'sucesso' : 'erro');
   });
 }
@@ -3106,7 +3093,6 @@ function _idDispositivo(){
  */
 function enviarFilaVerificacao(){
   if(_filaVerificacaoEmAndamento || !window.FirebaseService || !FirebaseService.enviarPendente) return Promise.resolve();
-  if(FirebaseService.ehAdminLogado && FirebaseService.ehAdminLogado()) return Promise.resolve();   // admin publica direto
   const itens = EquipecasCore.oficinasParaVerificacao(oficinas);
   if(!itens.length) return Promise.resolve();
   _filaVerificacaoEmAndamento = true;
@@ -3180,7 +3166,6 @@ function publicarSelecionadasNoFirebase(){
         rerenderizarAposSincronizarNuvem();
       })
       .catch(function(err){
-        if(err && err.code === 'cancelado'){ mostrarToast('Publicação cancelada (sem login do administrador).','erro'); return; }
         console.error('Publicação falhou:', err);
         const t = explicarErroFirebase(err);
         registrarUltimaPublicacao('FALHOU: ' + t.replace(/\n+/g,' '));
@@ -3209,7 +3194,6 @@ function carregarPendentesVerificacao(){
   AdminService.listarPendentesAdmin()
     .then(function(lista){ _pendentesVerificacao = lista; renderPendentesVerificacao(); })
     .catch(function(err){
-      if(err && err.code === 'cancelado'){ fecharPendentesVerificacao(); return; }
       box.innerHTML = '<div class="legenda" style="color:var(--perigo);">Não foi possível carregar a fila.</div>';
       alert('✗ Não foi possível carregar as oficinas para verificação.\n\n' + explicarErroFirebase(err));
     });
@@ -3283,7 +3267,6 @@ function aprovarPendenteUI(i, marcarSimilar){
       alert('✗ A oficina NÃO foi adicionada e continua na fila.\n\n' + explicarErroFirebase({ code: r.erro && r.erro.codigo, message: r.erro && r.erro.mensagem }));
     })
     .catch(function(err){
-      if(err && err.code === 'cancelado') return;
       alert('✗ A oficina NÃO foi adicionada e continua na fila.\n\n' + explicarErroFirebase(err));
     });
 }
@@ -3293,12 +3276,9 @@ function descartarPendenteUI(i){
   if(!confirm('Descartar "' + (p.nome || '') + '"? Ela sai da fila e NÃO entra no catálogo oficial.')) return;
   AdminService.descartarPendenteAdmin(p.id)
     .then(function(){ _pendentesVerificacao.splice(i,1); renderPendentesVerificacao(); mostrarToast('Pendência descartada.','sucesso'); })
-    .catch(function(err){ if(err && err.code === 'cancelado') return; alert('✗ Não foi possível descartar.\n\n' + explicarErroFirebase(err)); });
+    .catch(function(err){ alert('✗ Não foi possível descartar.\n\n' + explicarErroFirebase(err)); });
 }
 
-function sairDoAdminFirebase(){
-  AdminService.sairAdmin().then(function(){ mostrarToast('Você saiu da conta de administrador neste aparelho.','sucesso'); });
-}
 
 /* ---------- Conflitos de edição concorrente (revisão consciente) ---------- */
 let _conflitosAbertos = [];
@@ -3388,7 +3368,7 @@ function resolverConflitoUI(i, acao){
   if(_conflitosAbertos.length) abrirModalConflitos(_conflitosAbertos); else fecharModalConflitos();
 }
 
-/** Exclusão oficial (admin autenticado + regras do Firestore). */
+/** Exclusão oficial (senha 3003; vira lápide — o Firestore não permite apagar). */
 function excluirOficinaOficialmente(id){
   const of = oficinas.find(function(o){ return o.id === id || o.uuid === id || o.oficialId === id; });
   if (!of) return;

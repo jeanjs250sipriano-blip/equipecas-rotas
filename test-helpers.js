@@ -53,7 +53,7 @@ class FakeFirestore {
   _negar() { const e = new Error('Missing or insufficient permissions.'); e.code = 'permission-denied'; throw e; }
   _regra(op, col, id, dados) {
     if (!this.opcoes.regras) return;
-    if (!this.opcoes.regras(op, col, id, dados, { auth: this.opcoes.auth || null, existe: (c, i) => this.docs.has(c + '/' + i) })) this._negar();
+    if (!this.opcoes.regras(op, col, id, dados, { auth: this.opcoes.auth || null, existe: (c, i) => this.docs.has(c + '/' + i), atual: (c, i) => this.docs.get(c + '/' + i) })) this._negar();
   }
   /** Escrita: as regras veem o documento FINAL (merge/update inclusos), como no Firestore real. */
   _escrever(tipo, col, id, d, o) {
@@ -132,13 +132,12 @@ const FieldValue = { serverTimestamp: () => 'TS' };
  * (para o teste quebrar se o arquivo mudar); tipos/limites espelham as funções do arquivo.
  * ⚠ É uma SIMULAÇÃO: não substitui o Firebase Emulator / regras publicadas.
  */
-function regrasSimuladas(textoRegras, uidAdmin) {
-  const txt = textoRegras.split('COLE_AQUI_O_UID_DO_ADMINISTRADOR').join(uidAdmin || 'uid-admin');
-  const uids = /request\.auth\.uid in \[([^\]]*)\]/.exec(txt)[1].split(',').map((x) => x.trim().replace(/['"]/g, ''));
+function regrasSimuladas(textoRegras) {
   const listas = []; const re = /hasOnly\(\[([^\]]*)\]\)/g; let m;
-  while ((m = re.exec(txt))) listas.push(m[1].split(',').map((x) => x.trim().replace(/['"]/g, '')));
-  const hasAll = /hasAll\(\[([^\]]*)\]\)/.exec(txt)[1].split(',').map((x) => x.trim().replace(/['"]/g, ''));
-  const [camposPendente, camposOficialCriar] = listas;
+  while ((m = re.exec(textoRegras))) listas.push(m[1].split(',').map((x) => x.trim().replace(/['"]/g, '')));
+  const hasAll = /hasAll\(\[([^\]]*)\]\)/.exec(textoRegras)[1].split(',').map((x) => x.trim().replace(/['"]/g, ''));
+  const [camposPendente, camposOficialCriar, camposLapide, camposPendenteUpdate] = listas;
+  const statusOk = /status in \[([^\]]*)\]/.exec(textoRegras)[1].split(',').map((x) => x.trim().replace(/['"]/g, ''));
   const ehTxt = (d, k, max) => !(k in d) || d[k] == null || (typeof d[k] === 'string' && d[k].length <= max);
   const ehNum = (d, k, lo, hi) => !(k in d) || d[k] == null || (typeof d[k] === 'number' && d[k] >= lo && d[k] <= hi);
   const comuns = (d) => typeof d.nome === 'string' && d.nome.length > 0 && d.nome.length <= 200 && ehTxt(d, 'endereco', 300) && ehTxt(d, 'cidade', 120) &&
@@ -148,17 +147,26 @@ function regrasSimuladas(textoRegras, uidAdmin) {
   const pendenteValida = (d, id) => soEstas(d, camposPendente) && hasAll.every((k) => k in d) && id.length >= 16 && id.length <= 64 && d.idUnico === id &&
     d.status === 'aguardando' && d.enviadoEm === 'TS' && comuns(d) && ehTxt(d, 'dispositivo', 64) && ehTxt(d, 'appVersion', 20);
   return function (op, col, id, d, ctx) {
-    const admin = !!(ctx.auth && uids.indexOf(ctx.auth.uid) >= 0);
     const leitura = op === 'get' || op === 'list';
     if (col === 'oficinas_oficiais') {
       if (leitura) return true;
-      if (op === 'create') return admin && oficialValida(d) && soEstas(d, camposOficialCriar) && !ctx.existe('oficinas_excluidas', id);
-      if (op === 'update') return admin && oficialValida(d);
-      return admin;                               // delete
+      const lapide = ctx.existe('oficinas_excluidas', id);
+      if (op === 'create') return oficialValida(d) && soEstas(d, camposOficialCriar) && !lapide;
+      if (op === 'update') { const atual = ctx.atual(col, id) || {}; return oficialValida(d) && (d.versao ?? 0) === ((atual.versao ?? 0) + 1) && !lapide; }
+      return false;                                              // delete: ninguém apaga
     }
-    if (col === 'oficinas_excluidas') return leitura ? true : admin;
-    if (col === 'oficinas_pendentes') return op === 'create' ? pendenteValida(d, id) : admin;
-    return false;                                  // demais coleções
+    if (col === 'oficinas_excluidas') return leitura ? true : (op === 'create' && soEstas(d, camposLapide) && d.excluidaEm === 'TS' && ehTxt(d, 'nome', 200));
+    if (col === 'oficinas_pendentes') {
+      if (leitura) return true;
+      if (op === 'create') return pendenteValida(d, id);
+      if (op === 'update') {
+        const atual = ctx.atual(col, id) || {};
+        const mudou = Object.keys(Object.assign({}, d, atual)).filter((k) => JSON.stringify(d[k]) !== JSON.stringify(atual[k]));
+        return mudou.every((k) => camposPendenteUpdate.indexOf(k) >= 0) && statusOk.indexOf(d.status) >= 0;
+      }
+      return false;
+    }
+    return false;                                                // demais coleções
   };
 }
 

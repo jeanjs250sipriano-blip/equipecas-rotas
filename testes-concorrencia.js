@@ -132,19 +132,19 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     assert.deepStrictEqual(r.detalheConflitos[0].camposConflitantes, ['telefone']); assert.strictEqual(db.oficial(U).telefone, 'A');
   });
 
-  await t('K14 atualização de oficina inexistente nunca a recria (conflito oficial_nao_encontrada)', async () => {
+  await t('K14 atualização de oficina excluída oficialmente NUNCA é aplicada (lápide) e o documento não é alterado', async () => {
     const { db, srv } = novoAmbiente();
     const A = await carregarDispositivo(db); editar(A, { telefone: 'Z' }, 1);
     await srv.excluir(U);
     const r = await srv.publicar(ops(A));
-    assert.strictEqual(r.detalheConflitos[0].tipo, 'oficial_nao_encontrada'); assert.strictEqual(db.oficial(U), undefined);
+    assert.strictEqual(r.detalheConflitos[0].tipo, 'oficialmente_excluida'); assert.notStrictEqual(db.oficial(U).telefone, 'Z');
   });
 
-  await t('K15 exclusão oficial registra lápide: sincronização/publicação antiga NÃO recria o registro excluído', async () => {
+  await t('K15 exclusão oficial = lápide (ninguém apaga): criar com o mesmo UUID é recusado, mesmo por cliente antigo', async () => {
     const { db, srv } = novoAmbiente();
-    await srv.excluir(U); assert.strictEqual(db.oficial(U), undefined);
+    await srv.excluir(U); assert.ok(db.docs.has('oficinas_excluidas/' + U), 'lápide gravada'); assert.ok(db.oficial(U), 'documento permanece oculto');
     const r = await srv.publicar([{ _operacao: 'criar', opId: 'n1', uuid: U, nome: 'Oficina X', endereco: 'outra rua' }]);
-    assert.strictEqual(r.adicionadas, 0); assert.strictEqual(r.detalheConflitos[0].tipo, 'oficialmente_excluida'); assert.strictEqual(db.oficial(U), undefined);
+    assert.strictEqual(r.adicionadas, 0); assert.strictEqual(r.detalheConflitos[0].tipo, 'oficialmente_excluida');
   });
 
   await t('K16 criação: duplicata por conteúdo/telefone vai para revisão; nova oficina recebe versão 1 e id para o cliente', async () => {
@@ -199,22 +199,19 @@ const ops = (disp) => Core.prepararPublicacao(disp.estado.oficinas, disp.pendent
     assert.strictEqual(B2.estado.oficinas.length, 3); assert.strictEqual(B2.estado.rotas.length, 1);
   });
 
-  await t('K21 diagnosticar() distingue: tudo OK / leitura bloqueada / admin não logado / conta sem permissão / Firebase vazio', async () => {
-    const mk = (docs, leituraErr, usuario, pendErr) => {
+  await t('K21 diagnosticar() distingue: tudo OK / leitura bloqueada / fila bloqueada / Firebase vazio / config ausente', async () => {
+    const mk = (docs, leituraErr, filaErr) => {
       const c2 = { console, navigator: { onLine: true }, setTimeout }; c2.window = c2; vm.createContext(c2);
       c2.FIREBASE_CONFIG = { apiKey: 'AIzaX', projectId: 'p' };
-      const col = (nome) => ({ get: async () => { if (nome === 'oficinas_oficiais' && leituraErr) { const e = new Error('Missing or insufficient permissions.'); e.code = leituraErr; throw e; } return { size: docs, forEach() {} }; },
-        where: () => ({ limit: () => ({ get: async () => { if (pendErr) { const e = new Error('x'); e.code = pendErr; throw e; } return { size: 0, forEach() {} }; } }) }) });
-      c2.firebase = { initializeApp: () => ({}), firestore: () => ({ settings() {}, enablePersistence: () => Promise.resolve(), collection: col }),
-        auth: () => ({ currentUser: usuario, onAuthStateChanged: (cb) => { setTimeout(cb, 0); return () => {}; } }) };
+      const col = (nome) => ({ get: async () => { if (leituraErr) { const e = new Error('Missing or insufficient permissions.'); e.code = leituraErr; throw e; } return { size: docs, forEach() {} }; },
+        where: () => ({ get: async () => { if (filaErr) { const e = new Error('x'); e.code = filaErr; throw e; } return { size: 2, forEach() {} }; } }) });
+      c2.firebase = { initializeApp: () => ({}), firestore: () => ({ settings() {}, enablePersistence: () => Promise.resolve(), collection: col }) };
       vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), c2); return c2.FirebaseService;
     };
-    const adm = { uid: 'u1', email: 'a@x.com', isAnonymous: false };
-    let r = await mk(326, null, adm, null).diagnosticar();
-    assert.ok(r.leitura.ok && r.leitura.quantidade === 326 && r.admin.estado === 'admin_ok' && r.admin.email === 'a@x.com');
-    r = await mk(0, null, null, null).diagnosticar(); assert.strictEqual(r.leitura.quantidade, 0); assert.strictEqual(r.admin.estado, 'nao_logado');
-    r = await mk(0, null, adm, 'permission-denied').diagnosticar(); assert.strictEqual(r.admin.estado, 'conta_sem_permissao');
-    r = await mk(0, 'permission-denied', null, null).diagnosticar(); assert.strictEqual(r.leitura.ok, false); assert.strictEqual(r.leitura.codigo, 'permission-denied');
+    let r = await mk(326, null, null).diagnosticar(); assert.ok(r.leitura.ok && r.leitura.quantidade === 326 && r.fila.ok && r.fila.quantidade === 2);
+    r = await mk(0, null, null).diagnosticar(); assert.strictEqual(r.leitura.quantidade, 0);
+    r = await mk(0, 'permission-denied', 'permission-denied').diagnosticar(); assert.strictEqual(r.leitura.ok, false); assert.strictEqual(r.fila.codigo, 'permission-denied');
+    r = await mk(5, null, 'permission-denied').diagnosticar(); assert.ok(r.leitura.ok && !r.fila.ok);
     const naoConf = { console, navigator: {}, setTimeout }; naoConf.window = naoConf; vm.createContext(naoConf); naoConf.FIREBASE_CONFIG = { apiKey: 'COLOQUE_SUA_API_KEY_AQUI', projectId: 'SEU_PROJETO_ID' };
     vm.runInContext(fs.readFileSync(require.resolve('./firebase-service.js'), 'utf8'), naoConf); assert.strictEqual((await naoConf.FirebaseService.diagnosticar()).configurado, false);
   });

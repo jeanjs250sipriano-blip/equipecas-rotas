@@ -309,7 +309,7 @@
 
     const nuvem = (listaNuvem || []).map(normalizarOficina).filter(Boolean).map(function (o) {
       o.origem = 'oficial'; if (!o.uuid) o.uuid = String(o.id); return o;
-    });
+    }).filter(function (o) { return !excluidasOficialmente.has(String(o.uuid)); });   // com lápide = excluída oficialmente (o documento permanece oculto)
 
     const prevOficiais = prevAll.filter(ehOficial);
     const prevPorUuid = new Map();

@@ -2,9 +2,8 @@
  * servico-admin.js — operações ADMINISTRATIVAS sobre o Firestore, executadas NO NAVEGADOR do
  * administrador (sem Cloud Functions, sem plano Blaze). Também roda no Node (testes).
  *
- * Segurança: quem autoriza é o FIRESTORE (regras + Firebase Authentication da conta do administrador),
- * nunca este código nem a senha "3003" (que é só uma trava operacional na interface). Se o usuário
- * não for o admin autenticado, o Firestore recusa a escrita (permission-denied) e nada é gravado.
+ * Segurança: SEM login. A senha "3003" é só uma trava de interface; o Firestore valida formato e impede
+ * apagar documentos (ver regras.txt), mas não distingue o administrador de outra pessoa.
  *
  * Concorrência: cada atualização roda em db.runTransaction() (compara versaoBase × versão atual).
  * Recebe `db` (Firestore compat do navegador ou mock) por injeção.
@@ -92,6 +91,8 @@
         const ref = db.collection(COL).doc(targetId);
         const snap = await tx.get(ref);
         if (!snap.exists) return { conflito: { tipo: 'oficial_nao_encontrada', id: targetId, opId: op.opId || null } };
+        const lapideAtual = await tx.get(db.collection(COL_EXC).doc(targetId));
+        if (lapideAtual.exists) return { conflito: { tipo: 'oficialmente_excluida', id: targetId, opId: op.opId || null } };
         const atual = snap.data() || {};
         const versaoAtual = versaoDe(atual);
         if (op.opId && atual.ultimaOperacaoId === op.opId) {
@@ -124,10 +125,10 @@
       const campos = camposNormalizados(op);
       return db.runTransaction(async (tx) => {
         const ref = db.collection(COL).doc(id);
-        const snap = await tx.get(ref);
-        if (snap.exists) return { duplicata: { tipo: 'id_existente', existenteId: id } };
         const lapide = await tx.get(db.collection(COL_EXC).doc(id));
         if (lapide.exists) return { conflito: { tipo: 'oficialmente_excluida', id, opId: op.opId || null } };
+        const snap = await tx.get(ref);
+        if (snap.exists) return { duplicata: { tipo: 'id_existente', existenteId: id } };
         tx.set(ref, Object.assign({}, campos, {
           deletada: false, idNumerico: op.idNumerico != null ? op.idNumerico : null,
           versao: 1, ultimaOperacaoId: op.opId || null, criadoEm: ts(), atualizadoEm: ts()
@@ -154,6 +155,8 @@
         const t = telefoneNorm(d.telefone); if (t.length >= 8) porTel.set(t, doc.id);
       });
 
+      const lapides = new Set();                                     // exclusões oficiais (poucos documentos)
+      try { (await db.collection(COL_EXC).get()).forEach((d) => lapides.add(d.id)); } catch (_) { /* a transação revalida */ }
       const adicionadas = []; const atualizadas = []; const duplicatas = []; const conflitos = []; const invalidas = []; const erros = [];
       const tarefas = [];
 
@@ -169,10 +172,12 @@
           if (oficialId && porId.has(oficialId)) alvo = oficialId;
           else if (oficialId) porId.forEach((ex, id) => { if (!alvo && ex.idNumerico != null && String(ex.idNumerico) === oficialId) alvo = id; });
           if (!alvo) { conflitos.push({ tipo: 'oficial_nao_encontrada', id: oficialId, opId: raw.opId || null }); continue; }
+          if (lapides.has(alvo)) { conflitos.push({ tipo: 'oficialmente_excluida', id: alvo, opId: raw.opId || null }); continue; }
           tarefas.push({ tipo: 'atualizar', raw, campos, alvo });
           continue;
         }
 
+        if (oficialId && lapides.has(oficialId)) { conflitos.push({ tipo: 'oficialmente_excluida', id: oficialId, opId: raw.opId || null }); continue; }
         if (oficialId && porId.has(oficialId)) { duplicatas.push({ tipo: 'id_existente', candidato: campos, existenteId: oficialId, nome: campos.nome }); continue; }
         const k = chaveDup(campos);
         if (porChave.has(k)) { duplicatas.push({ tipo: 'conteudo_similar', candidato: campos, existenteId: porChave.get(k), nome: campos.nome }); continue; }
@@ -217,7 +222,7 @@
       };
     }
 
-    /** Exclusão OFICIAL definitiva: grava lápide (impede recriação e propaga aos aparelhos) e apaga o documento. */
+    /** Exclusão OFICIAL: grava a lápide (impede recriação e propaga aos aparelhos). O documento fica no banco, oculto. */
     async function excluir(id) {
       if (!id) throw new ErroServico('invalid-argument', 'id obrigatório.');
       let alvo = String(id);
@@ -232,8 +237,8 @@
         const snap = await tx.get(ref);
         if (!snap.exists) return;
         const d = snap.data() || {};
+        // Sem login, as regras NÃO permitem apagar documentos: a exclusão é só a lápide, que os aparelhos obedecem.
         tx.set(db.collection(COL_EXC).doc(alvo), { excluidaEm: ts(), nome: d.nome || null });
-        tx.delete(ref);
       });
       return { ok: true, id: alvo };
     }

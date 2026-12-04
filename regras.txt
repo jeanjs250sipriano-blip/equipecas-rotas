@@ -3,30 +3,18 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // =====================================================================================
-    // Equipe Peças – Rotas — regras para o plano GRATUITO (Spark): sem Cloud Functions.
+    // Equipe Peças – Rotas — regras SEM autenticação (somente senha "3003" na interface).
     //
-    // QUEM AUTORIZA É ESTE ARQUIVO + o Firebase Authentication. A senha "3003" do aplicativo é
-    // só uma trava de interface (está no código público) e NÃO protege o banco.
-    //
-    //  • oficinas_oficiais   → leitura pública; criar/alterar/excluir SOMENTE o administrador.
-    //  • oficinas_excluidas  → leitura pública (aparelhos removem a cópia); escrita só o admin.
-    //  • oficinas_pendentes  → QUALQUER aparelho pode CRIAR (com validação); só o admin lê/altera.
-    //  • todo o resto        → negado.
-    //
-    // CONFIGURAÇÃO MANUAL (uma vez):
-    //  1) Firebase Console → Authentication → Sign-in method → ativar "E-mail/senha".
-    //  2) Authentication → Usuários → Adicionar usuário (e-mail + senha FORTE do administrador).
-    //  3) Copie o "UID do usuário" dessa conta e cole abaixo, no lugar de COLE_AQUI_O_UID_DO_ADMINISTRADOR.
-    //  4) Publique estas regras (Firestore → Regras → Publicar).
-    // Enquanto o UID não for trocado, NINGUÉM é administrador (falha segura).
+    // ATENÇÃO: sem login, o Firestore NÃO consegue distinguir o administrador de outra pessoa.
+    // Quem souber o projectId/apiKey (que ficam no JavaScript público do site) consegue gravar,
+    // respeitando as validações abaixo. A senha 3003 só impede toques acidentais no aplicativo.
+    // Para limitar o estrago possível sem login:
+    //   • NINGUÉM pode APAGAR documentos (exclusão oficial = "lápide" que os aparelhos obedecem);
+    //   • dados são validados (tipos/tamanhos/campos permitidos);
+    //   • alterações de oficinas oficiais precisam incrementar a versão (sem sobrescrita às cegas);
+    //   • a fila de pendentes só aceita criar, e só permite mudar o status depois.
     // =====================================================================================
 
-    function isAdmin() {
-      return request.auth != null
-        && request.auth.uid in ['COLE_AQUI_O_UID_DO_ADMINISTRADOR'];
-    }
-
-    // ---- validadores de tipo/tamanho (campo ausente ou nulo é aceito) ----
     function txt(d, k, max) {
       return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= max);
     }
@@ -40,13 +28,11 @@ service cloud.firestore {
         && numero(d, 'lat', -90, 90) && numero(d, 'lng', -180, 180)
         && (!('verificada' in d) || d.verificada is bool);
     }
-
     function oficialValida(d) {
       return camposComuns(d)
         && (!('versao' in d) || d.versao is int)
         && (!('deletada' in d) || d.deletada is bool);
     }
-
     function pendenteValida(d, id) {
       return d.keys().hasOnly(['idUnico', 'nome', 'endereco', 'cidade', 'estado', 'telefone', 'mapsLink',
                                'lat', 'lng', 'verificada', 'dispositivo', 'appVersion', 'status', 'enviadoEm'])
@@ -62,26 +48,33 @@ service cloud.firestore {
     // ---------------------------- catálogo oficial ----------------------------
     match /oficinas_oficiais/{oficinaId} {
       allow read: if true;
-      allow create: if isAdmin()
-        && oficialValida(request.resource.data)
+      allow create: if oficialValida(request.resource.data)
         && request.resource.data.keys().hasOnly(['nome', 'endereco', 'cidade', 'estado', 'telefone', 'mapsLink',
                                                  'lat', 'lng', 'verificada', 'deletada', 'idNumerico', 'versao',
                                                  'ultimaOperacaoId', 'criadoEm', 'atualizadoEm'])
         && !exists(/databases/$(database)/documents/oficinas_excluidas/$(oficinaId));
-      allow update: if isAdmin() && oficialValida(request.resource.data);
-      allow delete: if isAdmin();
+      allow update: if oficialValida(request.resource.data)
+        && request.resource.data.get('versao', 0) == resource.data.get('versao', 0) + 1
+        && !exists(/databases/$(database)/documents/oficinas_excluidas/$(oficinaId));
+      allow delete: if false;
     }
 
-    // ------------- lápides: exclusões OFICIAIS (impedem recriação e propagam aos aparelhos) -------------
+    // -------- lápides: exclusão OFICIAL (só criar; os aparelhos removem a cópia e ninguém recria) --------
     match /oficinas_excluidas/{oficinaId} {
       allow read: if true;
-      allow create, update, delete: if isAdmin();
+      allow create: if request.resource.data.keys().hasOnly(['excluidaEm', 'nome'])
+        && request.resource.data.excluidaEm == request.time
+        && txt(request.resource.data, 'nome', 200);
+      allow update, delete: if false;
     }
 
-    // ------------- fila de verificação: qualquer aparelho CRIA; só o admin lê/aprova/descarta -------------
+    // -------- fila de verificação: qualquer aparelho CRIA; depois só o status pode mudar --------
     match /oficinas_pendentes/{pendenteId} {
+      allow read: if true;
       allow create: if pendenteValida(request.resource.data, pendenteId);
-      allow get, list, update, delete: if isAdmin();
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'processadoEm', 'oficialId'])
+        && request.resource.data.status in ['aprovada', 'ja_cadastrada', 'descartada'];
+      allow delete: if false;
     }
 
     // Bloqueia qualquer outra coleção por padrão

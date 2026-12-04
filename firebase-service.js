@@ -6,8 +6,8 @@
  * Regras (impostas pelo Firestore — ver regras.txt):
  * - Leitura do catálogo oficial e das lápides de exclusão: pública, sem autenticação.
  * - Criação em `oficinas_pendentes`: pública (somente criar, com validação de campos).
- * - Todo o resto (publicar, aprovar, excluir, ler pendentes): somente o administrador autenticado
- *   (Firebase Authentication). A senha 3003 da interface NÃO é segurança — só evita toques acidentais.
+ * - SEM login: a senha 3003 da interface é só uma trava contra toques acidentais (NÃO é segurança).
+ *   O Firestore valida formato e impede apagar documentos (ver regras.txt).
  * - Rotas NUNCA vão para o Firestore.
  */
 
@@ -16,7 +16,6 @@
 
   let _app = null;
   let _db = null;
-  let _auth = null;
   let _excluidas = [];
   let _ultimaLista = null;
   let _listenerExc = null;
@@ -75,7 +74,6 @@
           }
         });
       } catch (_) {}
-      try { _auth = firebase.auth(); } catch (e) { console.warn('[Firebase] Authentication indisponível:', e); }
       _status = 'conectando';
       notificarStatus();
       return true;
@@ -231,27 +229,7 @@
     });
   }
 
-  /* ============================ Administração (Firebase Authentication) ============================ */
-
-  function usuarioAtual() {
-    const u = _auth && _auth.currentUser;
-    return u ? { uid: u.uid, email: u.email || null, anonimo: !!u.isAnonymous } : null;
-  }
-  function ehAdminLogado() { const u = usuarioAtual(); return !!(u && !u.anonimo && u.email); }
-
-  /** Aguarda o SDK restaurar a sessão salva (evita achar que não está logado logo ao abrir). */
-  function aguardarAuth() {
-    if (!init() || !_auth) return Promise.resolve(null);
-    return new Promise(function (resolve) {
-      const cancelar = _auth.onAuthStateChanged(function () { try { cancelar(); } catch (_) {} resolve(usuarioAtual()); });
-    });
-  }
-
-  function loginAdmin(email, senha) {
-    if (!init() || !_auth) return Promise.reject(new Error(_ultimoErro || 'Firebase Authentication não disponível'));
-    return _auth.signInWithEmailAndPassword(String(email || '').trim(), String(senha || '')).then(function () { return usuarioAtual(); });
-  }
-  function logoutAdmin() { return _auth ? _auth.signOut() : Promise.resolve(); }
+  /* ============================ Administração (sem login; senha 3003 na interface) ============================ */
 
   function servicoAdmin() {
     if (!init() || !_db) throw new Error(_ultimoErro || 'Firebase não disponível');
@@ -297,29 +275,23 @@
 
   /**
    * Diagnóstico em etapas independentes (nunca grava nada):
-   *  1) configuração; 2) LEITURA pública do catálogo direto do servidor;
-   *  3) administrador: login + permissão de leitura da fila de pendentes (só o admin das regras lê).
+   *  1) configuração; 2) LEITURA do catálogo direto do servidor; 3) leitura da fila de verificação.
    */
   function diagnosticar() {
-    const r = { configurado: false, leitura: null, admin: null };
+    const r = { configurado: false, leitura: null, fila: null };
     if (!init() || !_db) {
       r.leitura = { ok: false, codigo: 'config', mensagem: _ultimoErro || 'Firebase não inicializado' };
-      r.admin = { estado: 'nao_testado' };
+      r.fila = { ok: false, codigo: 'config' };
       return Promise.resolve(r);
     }
     r.configurado = true;
     return colecaoOficinas().get({ source: 'server' })
       .then(function (snap) { r.leitura = { ok: true, quantidade: snap.size }; })
       .catch(function (err) { r.leitura = { ok: false, codigo: (err && err.code) || '', mensagem: (err && err.message) || String(err) }; })
-      .then(function () { return aguardarAuth(); })
       .then(function () {
-        if (!ehAdminLogado()) { r.admin = { estado: 'nao_logado' }; return; }
-        return _db.collection(NOME_PENDENTES).where('status', '==', 'aguardando').limit(1).get()
-          .then(function () { r.admin = { estado: 'admin_ok', email: usuarioAtual().email, uid: usuarioAtual().uid }; })
-          .catch(function (err) {
-            const codigo = (err && err.code) || '';
-            r.admin = { estado: /permission-denied/.test(codigo) ? 'conta_sem_permissao' : 'erro', codigo: codigo, mensagem: (err && err.message) || String(err), email: usuarioAtual().email, uid: usuarioAtual().uid };
-          });
+        return _db.collection(NOME_PENDENTES).where('status', '==', 'aguardando').get()
+          .then(function (snap) { r.fila = { ok: true, quantidade: snap.size }; })
+          .catch(function (err) { r.fila = { ok: false, codigo: (err && err.code) || '', mensagem: (err && err.message) || String(err) }; });
       })
       .then(function () { return r; });
   }
@@ -334,11 +306,6 @@
     carregarCatalogo,
     observarOficinasOficiais,
     docParaOficina,
-    usuarioAtual,
-    ehAdminLogado,
-    aguardarAuth,
-    loginAdmin,
-    logoutAdmin,
     publicarOficinas,
     excluirOficinaOficial,
     gerarBackupOficial,

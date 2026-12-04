@@ -52,3 +52,17 @@ Usa somente: Cloud Firestore, Firebase Authentication (e-mail/senha), GitHub Pag
 7. Se um aparelho for o do admin (logado), não envia à fila (publica direto); oficinas antigas/importadas **não** vão à fila (só as cadastradas após esta versão).
 8. Exclusão oficial só propaga a aparelhos que leem as lápides; aparelhos offline por muito tempo mantêm a cópia até a próxima sincronização.
 9. Troca de aparelho do admin exige novo login (senha da conta Firebase).
+
+---
+
+# Etapa 4.1 — Autenticação removida (decisão do proprietário): somente senha 3003
+
+**Pedido:** tirar o login por e-mail; usar só a senha 3003 para publicar, aprovar e excluir (para poder entrar no aparelho de outro motorista sem colocar o e-mail pessoal).
+
+**O que mudou:** removidos Firebase Authentication (SDK, login, modal, botão “Sair”, UID nas regras), `ehAdminLogado/loginAdmin/...`; `admin-service.js` só confere a 3003; `regras.txt` reescrito (sem `isAdmin`).
+
+**Novas regras (resumo):** leitura pública; criação/alteração **sem login**, mas validadas; **ninguém apaga documentos** (`allow delete: if false` nas 3 coleções) — a exclusão oficial virou **lápide** (o documento permanece oculto e os aparelhos o ignoram); alterar oficina oficial exige `versao+1`; a fila (`oficinas_pendentes`) é legível, só aceita criação e depois só `status/processadoEm/oficialId`; lápide só criar. Ajustes de código: `core.aplicarCatalogoOficial` ignora documentos com lápide; `servico-admin` checa lápide antes de criar/atualizar.
+
+**⚠ Risco assumido (importante):** sem autenticação, **qualquer pessoa que consulte o código do site (que contém projectId/apiKey e a senha 3003) pode publicar/alterar oficinas e gravar lápides** respeitando as validações. Lápides **não são reversíveis pelo app** (não há tela para desfazer; só pelo console do Firebase). Alterações maliciosas em oficinas existem ao alcance de quem queira. Mitigações disponíveis no futuro: Firebase App Check, ou reativar o login do administrador. Backups locais e o “Baixar backups (catálogo oficial)” são a rede de segurança — **faça backup do catálogo periodicamente**.
+
+**Testes:** `npm test` → 95/95 (Firebase falso + simulação das regras). **Não executados:** `testes-regras-emulador.js` (regras reais), Firebase real, aparelho real.

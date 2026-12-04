@@ -2,12 +2,8 @@
  * admin-service.js
  * Fluxo administrativo no frontend (plano gratuito Spark — sem Cloud Functions).
  *
- * DUAS camadas, com papéis diferentes:
- *  1) SENHA OPERACIONAL "3003" (abaixo): só uma trava contra toques acidentais de funcionários.
- *     Está no código público → NÃO é segurança.
- *  2) LOGIN do administrador no Firebase Authentication (e-mail + senha da conta criada no console):
- *     é ele que o FIRESTORE exige (regras) para publicar, aprovar, excluir e ler a fila de pendentes.
- *     O login fica salvo no aparelho do administrador; as credenciais NÃO estão no código.
+ * SEM login: a senha operacional "3003" (abaixo) é só uma trava contra toques acidentais — está no código
+ * público, NÃO é segurança. O Firestore valida formato e impede apagar documentos (regras.txt).
  */
 
 (function (global) {
@@ -15,10 +11,8 @@
 
   /** Trava operacional (não é autenticação segura). */
   const SENHA_ADMIN_OPERACIONAL = '3003';
-  const CHAVE_EMAIL_ADMIN = 'equipecas_admin_email_v1';
 
   let _callbackAposSenha = null;
-  let _loginPendente = null;   // { resolve, reject }
 
   function abrirModalSenha(callback) {
     _callbackAposSenha = typeof callback === 'function' ? callback : null;
@@ -82,94 +76,15 @@
     if (m) m.classList.add('oculto');
   }
 
-  /* ----------------------------- login do administrador (Firebase Auth) ----------------------------- */
-
-  function traduzirErroAuth(err) {
-    const c = String((err && err.code) || '').replace('auth/', '');
-    const mapa = {
-      'invalid-credential': 'E-mail ou senha do administrador incorretos.',
-      'wrong-password': 'Senha do administrador incorreta.',
-      'user-not-found': 'Não existe conta com esse e-mail no Firebase Authentication.',
-      'invalid-email': 'E-mail inválido.',
-      'too-many-requests': 'Muitas tentativas. Aguarde alguns minutos.',
-      'network-request-failed': 'Sem conexão com a internet.',
-      'operation-not-allowed': 'O login por e-mail/senha não está ativado no Firebase (Authentication → Método de login).',
-      'unauthorized-domain': 'Este site não está nos “Domínios autorizados” do Firebase Authentication.',
-      'user-disabled': 'Esta conta está desativada.'
-    };
-    return (mapa[c] || ('Falha no login (' + (c || 'erro') + ').'));
-  }
-
-  function abrirLoginAdmin() {
-    const email = document.getElementById('inputLoginEmail');
-    const pass = document.getElementById('inputLoginSenha');
-    const msg = document.getElementById('msgLoginAdmin');
-    try { if (email) email.value = global.localStorage.getItem(CHAVE_EMAIL_ADMIN) || ''; } catch (_) {}
-    if (pass) pass.value = '';
-    if (msg) msg.textContent = '';
-    const modal = document.getElementById('modalLoginAdmin');
-    if (modal) modal.classList.remove('oculto');
-    setTimeout(function () { const alvo = (email && email.value) ? pass : email; if (alvo) alvo.focus(); }, 60);
-  }
-
-  function fecharLoginAdmin() {
-    const modal = document.getElementById('modalLoginAdmin');
-    if (modal) modal.classList.add('oculto');
-    if (_loginPendente) {
-      const p = _loginPendente; _loginPendente = null;
-      const e = new Error('Login do administrador cancelado.'); e.code = 'cancelado';
-      p.reject(e);
-    }
-  }
-
-  function enviarLoginAdmin() {
-    const email = document.getElementById('inputLoginEmail');
-    const pass = document.getElementById('inputLoginSenha');
-    const msg = document.getElementById('msgLoginAdmin');
-    const e = email ? String(email.value || '').trim() : '';
-    const p = pass ? String(pass.value || '') : '';
-    if (!e || !p) { if (msg) msg.textContent = 'Informe o e-mail e a senha do administrador.'; return; }
-    if (msg) msg.textContent = 'Entrando...';
-    global.FirebaseService.loginAdmin(e, p).then(function (usuario) {
-      try { global.localStorage.setItem(CHAVE_EMAIL_ADMIN, e); } catch (_) {}
-      const modal = document.getElementById('modalLoginAdmin');
-      if (modal) modal.classList.add('oculto');
-      if (pass) pass.value = '';
-      const pend = _loginPendente; _loginPendente = null;
-      if (pend) pend.resolve(usuario);
-    }).catch(function (err) {
-      if (msg) msg.textContent = traduzirErroAuth(err);
-    });
-  }
-
-  /**
-   * Garante que existe um administrador logado no Firebase Authentication.
-   * Se já houver sessão salva neste aparelho, segue direto; senão abre o cartão de login.
-   */
-  function garantirLoginAdmin() {
-    if (!global.FirebaseService) return Promise.reject(new Error('FirebaseService não carregado'));
-    return global.FirebaseService.aguardarAuth().then(function () {
-      if (global.FirebaseService.ehAdminLogado()) return global.FirebaseService.usuarioAtual();
-      return new Promise(function (resolve, reject) {
-        _loginPendente = { resolve: resolve, reject: reject };
-        abrirLoginAdmin();
-      });
-    });
-  }
-
-  function sairAdmin() {
-    return global.FirebaseService ? global.FirebaseService.logoutAdmin() : Promise.resolve();
-  }
-
   /* ------------------------------------- operações administrativas ------------------------------------- */
 
-  function comLogin(fn) {
-    return garantirLoginAdmin().then(fn);
+  function comLogin(fn) {      // sem login: só executa (a senha 3003 já foi conferida na interface)
+    return Promise.resolve().then(fn);
   }
 
   /**
    * Publica por MESCLAGEM (core.prepararPublicacao → ops). O 1º parâmetro (senha) é mantido por
-   * compatibilidade e ignorado: a autorização é o login do administrador no Firebase + regras.
+   * compatibilidade e ignorado: não há login: a senha 3003 é conferida na interface.
    */
   function publicarComSenha(_senha, ops, opcoes) {
     return comLogin(function () { return global.FirebaseService.publicarOficinas(ops, opcoes); });
@@ -260,12 +175,6 @@
     exigirSenhaAdmin,
     abrirModalAdmin,
     fecharModalAdmin,
-    abrirLoginAdmin,
-    fecharLoginAdmin,
-    enviarLoginAdmin,
-    garantirLoginAdmin,
-    sairAdmin,
-    traduzirErroAuth,
     publicarComSenha,
     excluirOficialComSenha,
     backupOficialComSenha,
@@ -274,9 +183,6 @@
     descartarPendenteAdmin,
     detectarDuplicatas
   };
-  global.abrirLoginAdmin = abrirLoginAdmin;
-  global.fecharLoginAdmin = fecharLoginAdmin;
-  global.enviarLoginAdmin = enviarLoginAdmin;
 
 
   // Compatibilidade com handlers onclick do HTML original
